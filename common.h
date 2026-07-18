@@ -1,0 +1,108 @@
+#ifndef H_COMMON
+#define H_COMMON
+#include <stddef.h>
+#include <stdint.h>
+
+typedef enum Error {
+    OK,
+    // input was empty, safely ignorable.
+    ERR_EOF,
+    // hard crash, something went wrong
+    ERR_UNEXPECTED_EOF,
+    ERR_INVALID_DIGIT,
+
+    ERR_UNOPENED_PAREN,
+    ERR_UNOPENED_BRACK,
+    ERR_UNOPENED_CURLY,
+
+    ERR_UNCLOSED_PAREN,
+    ERR_UNCLOSED_BRACK,
+    ERR_UNCLOSED_CURLY,
+
+    ERR_SYMBOL_NOT_FOUND,
+    ERR_NOT_APPLICABLE,
+} err_t;
+
+typedef struct Location {
+    uint32_t line;
+    uint32_t col;
+} loc_t;
+
+// The type of an ast node.
+typedef enum Type {
+    T_NUMBER,
+    T_SYMBOL,
+    T_STRING,
+    T_LIST_NODE,
+    T_LIST,
+    T_ARRAY,
+    T_COMPOUND,
+    T_FN,
+} type_t;
+
+// An ast node is 16 bytes, it contains two fields, `ptr` and `metadata`.
+// The highest byte (MSB) of the ptr field is called
+// the tag. It contains a `type_t` enum which stores the type of the ast
+// (e.g is it a number? is it a list?). See the `type_t` struct.
+//
+// If the tag is a T_STRING, or T_SYMBOL the structure is the same as a
+// TK_STRING and TK_SYMBOL, except with the difference that they are
+// null-terminated. The length does not include the null byte. See
+// `token_type_t` in `tokenize.h` for TK_* variants.
+//
+// If the tag is a T_Number the structure is the same as a TK_NUMBER. See
+// `token_type_t` in `tokenize.h` for TK_* variants.
+//
+// If the tag is a T_LIST, T_ARRAY, or T_COMPOUND,
+// the lower 7 bytes of `ptr` is a pointer to a T_LIST_NODE which is the start
+// of the list or NULL if the list is empty. `metadata` is the length of the
+// list.
+// ```
+// ptr
+// |- 1 -|--- 7 ---|
+// | tag |   ptr   |
+// |-----|---------|
+// metadata
+// |-------8-------|
+// |      len      |
+// |---------------|
+// ```
+//
+// If the tag is a T_LIST_NODE,
+// the lower 7 bytes of `ptr` is a pointer to the rest of the list (cdr) and
+// `metadata` is a pointer to the current value (car).
+// ```
+// ptr
+// |- 1 -|--- 7 ---|
+// | tag |  *cdr   |
+// |-----|---------|
+// metadata
+// |-------8-------|
+// |     *car      |
+// |---------------|
+// ```
+//
+// If the tag is a T_FN,
+// the lower 7 bytes of `ptr` is a function pointer. The top-byte of `metadata`
+// contains a `flags` field. The first bit of `flags` is a function (0) or macro
+// (1) flag. If ast is a macro it's parameters are not eval'ed before
+// being given. The lower 7 bytes of `metadata` are unused.
+// The signature of the function pointer is:
+// `err_t fn(cg_t *cg, bump_t *ally, ast_t **out, ast_t *params)`
+// ```
+// ptr
+// |- 1 -|--- 7 ---|
+// | tag |   fn    |
+// |-----|---------|
+// metadata
+// |- 1 -|--- 8 ---|
+// |flags|         |
+// |-----|---------|
+// ```
+typedef struct Ast {
+    size_t ptr;
+    uint64_t metadata;
+    loc_t loc;
+} ast_t;
+
+#endif // H_COMMON
