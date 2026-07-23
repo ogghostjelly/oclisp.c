@@ -13,5 +13,5 @@ run-gdb: (build "-g")
 # Build and put binary in ./build/main
 build flags="":
     mkdir -p ./build
-    gcc {{flags}} locmap.c symbol_table.c codegen.c intern.c parse.c bump.c tokenize.c main.c -o ./build/main
+    gcc {{flags}} symbol_table.c codegen.c intern.c parse.c bump.c tokenize.c main.c -o ./build/main
     chmod +x ./build/main
