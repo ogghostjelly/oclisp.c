@@ -10,6 +10,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+// TODO: implement C code-gen
+// (If in comtime context, add numbers, if in a runtime context. gen C)
+// values can be comptime (value known) or runtime (value unknown)
+
 void pprint(ast_t *ast);
 void printerr(err_t err, loc_t loc);
 
@@ -19,17 +23,41 @@ err_t add(cg_t *cg, bump_t *ally, ast_t **out, ast_t *params)
     **out = ast_create(cg->loc, T_NUMBER, 0, (void *)(0b10));
 
     while (params != NULL) {
+        cg->loc = params->loc;
         ast_t *value = (ast_t *)params->metadata;
         params = (ast_t *)(params->ptr & 0xffffffffffffff);
+
+        if ((type_t)(value->ptr >> 56) != T_NUMBER) {
+            return ERR_INVALID_TYPE;
+        }
+
+        size_t outflags = (*out)->ptr & 0xffffffffffffff;
         size_t flags = value->ptr & 0xffffffffffffff;
-        // TODO: doubles don't work.
-        // TODO: implement C code-gen
-        // (If in comtime context, add numbers, if in a runtime context. gen C)
-        // values can be comptime (value known) or runtime (value unknown)
-        if (flags & 0b10) {
-            (*out)->metadata += value->metadata;
+
+        // is one of them a double
+        if ((flags & 0b1) || (outflags & 0b1)) {
+            double a;
+            if (outflags & 0b1) {
+                memcpy(&a, &(*out)->metadata, sizeof(double));
+            } else {
+                // TODO(bug): does not consider the sign flag
+                a = (double)(*out)->metadata;
+            }
+
+            double b;
+            if (flags & 0b1) {
+                memcpy(&b, &value->metadata, sizeof(double));
+            } else {
+                // TODO(bug): does not consider the sign flag
+                b = (double)(value->metadata);
+            }
+
+            double result = a + b;
+            memcpy(&(*out)->metadata, &result, sizeof(uint64_t));
+            (*out)->ptr |= 0b1;
         } else {
-            (*out)->metadata -= value->metadata;
+            // TODO(bug): does not update the sign flag
+            (*out)->metadata += value->metadata;
         }
     }
 
@@ -39,8 +67,8 @@ err_t add(cg_t *cg, bump_t *ally, ast_t **out, ast_t *params)
 int main()
 {
     char inp[128];
-    fgets(inp, sizeof inp, stdin);
-    assert(errno == 0);
+    char *ptr = fgets(inp, sizeof inp, stdin);
+    assert(ptr != NULL && errno == 0);
 
     bump_t ally = bump_create();
     intern_t intern = intern_create(&ally);
@@ -50,7 +78,7 @@ int main()
     err_t err = parse(&ally, &tk, &intern, &ast);
     if (err != OK) {
         printerr(err, tk.loc);
-        return 1;
+        goto cleanup_parse;
     }
 
     pprint(&ast);
@@ -67,14 +95,17 @@ int main()
     err = cg_eval(&cg, &ally, &out);
     if (err != OK) {
         printerr(err, cg.loc);
-        return 1;
+        goto cleanup_eval;
     }
 
     pprint(out);
     printf("\n");
 
+cleanup_eval:
     symtbl_free(&symtbl);
+cleanup_parse:
     bump_free(&ally);
+    return err;
 }
 
 void printerr(err_t err, loc_t loc)
@@ -128,11 +159,12 @@ void pprint(ast_t *ast)
         bool is_double = ast->ptr & 0b1;
         bool is_pos = ast->ptr & 0b10;
 
-        if (!is_pos) printf("-");
         if (is_double) {
             double v;
             memcpy(&v, &ast->metadata, sizeof(double));
             printf("%lf", v);
+        } else if (is_pos) {
+            printf("%lu", ast->metadata);
         } else {
             printf("%li", ast->metadata);
         }

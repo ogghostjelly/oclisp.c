@@ -28,7 +28,7 @@ err_t parse_shorthand(parse_opt_t o, char const *name);
 ast_t ast_create(loc_t loc, type_t tag, uint64_t md, void *ptr)
 {
     return (ast_t){
-        (size_t)ptr & ~(0xffl << 56) | ((size_t)tag << 56),
+        (size_t)ptr & ~(0xfful << 56) | ((size_t)tag << 56),
         md,
         loc,
     };
@@ -171,7 +171,7 @@ err_t parse_shorthand(parse_opt_t o, char const *name)
     if (err != OK) return err;
 
     ast_t *sym = bump_malloc(o.ally, sizeof(ast_t));
-    *sym = ast_create(o.loc, T_LIST, strlen(name), (char *)name);
+    *sym = ast_create(o.loc, T_SYMBOL, strlen(name), (char *)name);
 
     ast_t *fst = bump_malloc(o.ally, sizeof(ast_t));
     ast_t *snd = bump_malloc(o.ally, sizeof(ast_t));

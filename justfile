@@ -2,9 +2,9 @@
 run: build
     ./build/main
 
-# Build and run with valgrind
-run-vg: build
-    valgrind ./build/main
+# Build with sanitizers
+run-san: build (build "-g -fsanitize=address -fsanitize=undefined -fsanitize=leak")
+    ./build/main
 
 # Build with debug symbols and run with gdb
 run-gdb: (build "-g")

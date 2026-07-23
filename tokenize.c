@@ -10,7 +10,7 @@ tokenizer_t tk_create(char *inp) { return (tokenizer_t){inp, 1, 0}; }
 tok_t tok_create(token_type_t tag, uint64_t md, void *ptr)
 {
     return (tok_t){
-        (size_t)ptr & ~(0xffl << 56) | ((size_t)tag << 56),
+        (size_t)ptr & ~(0xfful << 56) | ((size_t)tag << 56),
         md,
     };
 }
@@ -52,11 +52,14 @@ bool tk_delim(char ch)
 
 bool tk_cont(tokenizer_t *t)
 {
+    // TODO(bug): isspace needs to be given an unsigned char,
+    // but we are giving it a char.
+
     // skip whitespace and comments
     while (isspace(*t->inp) || *t->inp == ';') {
         if (*t->inp == ';') {
-            while (*t->inp != '\n') tk_pop(t);
-            tk_pop(t); // pop \n
+            while (*t->inp != '\n' && *t->inp != '\0') tk_pop(t);
+            if (*t->inp == '\n') tk_pop(t);
         } else {
             tk_pop(t); // pop space
         }
@@ -169,7 +172,7 @@ err_t tk_next(tokenizer_t *t, tok_t *out)
 
         while (!tk_delim(*t->inp) && !(base == 10 && *t->inp == '.')) {
             uint64_t value = *t->inp;
-            if (value >= 0x30 && value <= 0x49) {
+            if (value >= 0x30 && value <= 0x39) {
                 value -= 0x30;
             } else if (value >= 0x41 && value <= 0x5a) {
                 value -= 0x41 - 10;
@@ -195,7 +198,7 @@ err_t tk_next(tokenizer_t *t, tok_t *out)
 
             while (!tk_delim(*t->inp)) {
                 char value = *t->inp;
-                if (*t->inp >= 0x30 && *t->inp <= 0x49) {
+                if (*t->inp >= 0x30 && *t->inp <= 0x39) {
                     value -= 0x30;
                 } else {
                     return ERR_INVALID_DIGIT;
@@ -213,9 +216,10 @@ err_t tk_next(tokenizer_t *t, tok_t *out)
         uint64_t upper;
         if (is_double) {
             double v = (double)whole + decimal;
+            v = pos ? v : -v;
             memcpy(&upper, &v, sizeof v);
         } else {
-            upper = whole;
+            upper = pos ? whole : -(int64_t)whole;
         }
 
         *out = tok_create(TK_Number, upper, (void *)(size_t)lower);

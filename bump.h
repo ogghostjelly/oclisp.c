@@ -16,8 +16,6 @@ typedef struct BumpPage {
     char rest[];
 } bump_page_t;
 
-#define DEFAULT_PAGE_SIZE (4096 - sizeof(bump_page_t))
-
 typedef struct BumpAlly {
     bump_page_t *first;
     char *next_free;

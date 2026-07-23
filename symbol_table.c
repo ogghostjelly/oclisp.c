@@ -1,5 +1,6 @@
 #include "symbol_table.h"
 #include <assert.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,13 +27,22 @@ static inline uint32_t symtbl_hashidx(symtbl_t *tbl, char *key, size_t len)
     return idx;
 }
 
+bool slicecmp(char *a, size_t alen, char *b, size_t blen)
+{
+    if (alen != blen) return false;
+    for (int i = 0; i < alen; i++) {
+        if (a[i] != b[i]) return false;
+    }
+    return true;
+}
+
 void symtbl_insert(symtbl_t *tbl, char *key, size_t len, ast_t *value)
 {
 retry: {
     uint32_t idx = symtbl_hashidx(tbl, key, len);
     symtbl_bucket_t *buck = &tbl->buckets[idx];
 
-    if (buck->key == NULL || (buck->klen == len && !strcmp(buck->key, key))) {
+    if (buck->key == NULL || slicecmp(buck->key, buck->klen, key, len)) {
         *buck = (symtbl_bucket_t){key, len, value};
     } else {
         symtbl_t new = symtbl_create(tbl->cap_exp + 1, tbl->seed);
@@ -54,7 +64,11 @@ retry: {
 ast_t *symtbl_get(symtbl_t *tbl, char *key, size_t len)
 {
     uint32_t idx = symtbl_hashidx(tbl, key, len);
-    return tbl->buckets[idx].value;
+    symtbl_bucket_t *buck = &tbl->buckets[idx];
+    if (!slicecmp(buck->key, buck->klen, key, len)) {
+        return NULL;
+    }
+    return buck->value;
 }
 
 void symtbl_free(symtbl_t *tbl) { free(tbl->buckets); }

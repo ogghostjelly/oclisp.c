@@ -42,7 +42,7 @@ err_t cg_eval(cg_t *cg, bump_t *ally, ast_t **out)
         err_t err = cg_eval(cg, ally, &value);
         if (err != OK) return err;
 
-        if (next == NULL) {
+        if (next != NULL) {
             err = cg_eval(cg, ally, &next);
             if (err != OK) return err;
         }
@@ -54,7 +54,7 @@ err_t cg_eval(cg_t *cg, bump_t *ally, ast_t **out)
     case T_LIST: {
         ast_t *head = (ast_t *)(ast->ptr & 0xffffffffffffff);
         if (head == NULL) return OK;
-        ast_t *fst = (ast_t *)(head->metadata & 0xffffffffffffff);
+        ast_t *fst = (ast_t *)head->metadata;
         ast_t *rest = (ast_t *)(head->ptr & 0xffffffffffffff);
 
         err_t err = cg_eval(cg, ally, &fst);
@@ -69,7 +69,10 @@ err_t cg_eval(cg_t *cg, bump_t *ally, ast_t **out)
             = (void *)(fst->ptr & 0xffffffffffffff);
 
         bool is_macro = flags & 0b1;
-        if (!is_macro && rest != NULL) cg_eval(cg, ally, &rest);
+        if (!is_macro && rest != NULL) {
+            err_t err = cg_eval(cg, ally, &rest);
+            if (err != OK) return err;
+        }
 
         *out = NULL;
         err = fn(cg, ally, out, rest);
