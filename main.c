@@ -17,53 +17,6 @@
 void pprint(ast_t *ast);
 void printerr(err_t err, loc_t loc);
 
-err_t add(cg_t *cg, bump_t *ally, ast_t **out, ast_t *params)
-{
-    *out = bump_malloc(ally, sizeof(ast_t));
-    **out = ast_create(cg->loc, T_NUMBER, 0, (void *)(0b10));
-
-    while (params != NULL) {
-        cg->loc = params->loc;
-        ast_t *value = (ast_t *)params->metadata;
-        params = (ast_t *)(params->ptr & 0xffffffffffffff);
-
-        if ((type_t)(value->ptr >> 56) != T_NUMBER) {
-            return ERR_INVALID_TYPE;
-        }
-
-        size_t outflags = (*out)->ptr & 0xffffffffffffff;
-        size_t flags = value->ptr & 0xffffffffffffff;
-
-        // is one of them a double
-        if ((flags & 0b1) || (outflags & 0b1)) {
-            double a;
-            if (outflags & 0b1) {
-                memcpy(&a, &(*out)->metadata, sizeof(double));
-            } else {
-                // TODO(bug): does not consider the sign flag
-                a = (double)(*out)->metadata;
-            }
-
-            double b;
-            if (flags & 0b1) {
-                memcpy(&b, &value->metadata, sizeof(double));
-            } else {
-                // TODO(bug): does not consider the sign flag
-                b = (double)(value->metadata);
-            }
-
-            double result = a + b;
-            memcpy(&(*out)->metadata, &result, sizeof(uint64_t));
-            (*out)->ptr |= 0b1;
-        } else {
-            // TODO(bug): does not update the sign flag
-            (*out)->metadata += value->metadata;
-        }
-    }
-
-    return OK;
-}
-
 int main()
 {
     char inp[128];
@@ -88,9 +41,9 @@ int main()
     cg_t cg = cg_create(symtbl);
     ast_t *out = &ast;
 
-    ast_t *a = bump_malloc(&ally, sizeof(ast_t));
-    *a = ast_create((loc_t){0, 0}, T_FN, 0, add);
-    symtbl_insert(&symtbl, "+", 1, a);
+    // ast_t *a = bump_malloc(&ally, sizeof(ast_t));
+    // *a = ast_create((loc_t){0, 0}, T_FN, 0, add);
+    // symtbl_insert(&symtbl, "+", 1, a);
 
     err = cg_eval(&cg, &ally, &out);
     if (err != OK) {
@@ -145,6 +98,12 @@ void printerr(err_t err, loc_t loc)
     case ERR_NOT_APPLICABLE:
         printf("cannot call a non-function type");
         break;
+    case ERR_INVALID_TYPE:
+        printf("invalid type");
+        break;
+    case ERR_NUM_TOO_BIG:
+        printf("number too big");
+        break;
     default:
         printf("idkkkk :)");
         break;
@@ -156,17 +115,32 @@ void pprint(ast_t *ast)
 {
     switch ((type_t)(ast->ptr >> 56)) {
     case T_NUMBER: {
-        bool is_double = ast->ptr & 0b1;
-        bool is_pos = ast->ptr & 0b10;
-
-        if (is_double) {
+        numtype_t numtype = (numtype_t)(ast->ptr & 0xffffffffffffff);
+        switch (numtype) {
+        case T_U8:
+        case T_U16:
+        case T_U32:
+        case T_U64:
+            printf("%lu", ast->metadata);
+            break;
+        case T_I8:
+        case T_I16:
+        case T_I32:
+        case T_I64:
+            printf("%li", ast->metadata);
+            break;
+        case T_FLOAT: {
+            float v;
+            memcpy(&v, &ast->metadata, sizeof(float));
+            printf("%f", v);
+            break;
+        }
+        case T_DOUBLE: {
             double v;
             memcpy(&v, &ast->metadata, sizeof(double));
             printf("%lf", v);
-        } else if (is_pos) {
-            printf("%lu", ast->metadata);
-        } else {
-            printf("%li", ast->metadata);
+            break;
+        }
         }
         break;
     }

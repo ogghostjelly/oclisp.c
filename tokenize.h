@@ -66,21 +66,20 @@ typedef enum TokenType {
 // dereferencing). See pointer tagging and top-byte-ignore.
 //
 // If the tag is a TK_Number,
-// then the first bit of `ptr` is a double (1) or integer (0) flag, the second
-// bit of ptr is a positive (1) or negative (0) flag. `metadata` is
-// either a double or u64 depending on the flags set in `ptr`.
-// If you're trying to get a double out of the `metadata` field, you'll need to
-// "bit-cast" from a uint64_t to a double. Make sure to `memcpy` instead of
-// casting, because casting has surprising semantics when casting
-// uint64_t->double.
+// the lower 7 bytes of `ptr` is a `numtype_t` enum.
+// `metadata` is the data holding the number. If the size of the data type is
+// smaller than the size of the `metadata` field, extraneous bits will be
+// zeroed. If you're trying to get a double out of the `metadata` field, you'll
+// need to "bit-cast" from a uint64_t to a double. Make sure to `memcpy` instead
+// of type cast, because type casting can have surprising semantics.
 // ```
 // ptr
 // |- 1 -|--- 7 ---|
-// | tag |  flags  |
+// | tag | numtype |
 // |-----|---------|
 // metadata
 // |-------8-------|
-// | double or int |
+// |      data     |
 // |---------------|
 // ```
 typedef struct Token {

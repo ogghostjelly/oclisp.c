@@ -10,6 +10,7 @@ typedef enum Error {
     // hard crash, something went wrong
     ERR_UNEXPECTED_EOF,
     ERR_INVALID_DIGIT,
+    ERR_NUM_TOO_BIG,
 
     ERR_UNOPENED_PAREN,
     ERR_UNOPENED_BRACK,
@@ -41,6 +42,29 @@ typedef enum Type {
     T_FN,
 } type_t;
 
+// Numbers can silently coerce to any other type that fits its value.
+// Silent coercion will never be lossy, truncate, overflow, or error.
+//
+// unsigned number coerces to T
+//   if sizeof(unsigned T) >= sizeof(unsigned number)
+//   or sizeof(signed T) > sizeof(unsigned number)
+// signed number coerces to T
+//   if sizeof(signed T) >= sizeof(signed number)
+//   signed number can never coerce to unsigned number
+// float coerces to double.
+typedef enum NumberType {
+    T_U8,
+    T_U16,
+    T_U32,
+    T_U64,
+    T_I8,
+    T_I16,
+    T_I32,
+    T_I64,
+    T_FLOAT,
+    T_DOUBLE,
+} numtype_t;
+
 // An ast node is 16 bytes, it contains two fields, `ptr` and `metadata`.
 // The highest byte (MSB) of the ptr field is called
 // the tag. It contains a `type_t` enum which stores the type of the ast
@@ -61,7 +85,7 @@ typedef enum Type {
 // ```
 // ptr
 // |- 1 -|--- 7 ---|
-// | tag |   ptr   |
+// | tag |   head  |
 // |-----|---------|
 // metadata
 // |-------8-------|

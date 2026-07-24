@@ -2,6 +2,7 @@
 #include "common.h"
 #include <assert.h>
 #include <ctype.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -148,9 +149,16 @@ err_t tk_next(tokenizer_t *t, tok_t *out)
     if (isdigit(*t->inp) || (t->inp[0] == '-' && isdigit(t->inp[1]))
         || (t->inp[0] == '+' && isdigit(t->inp[1]))
         || (t->inp[0] == '.' && isdigit(t->inp[1]))) {
-        bool pos = (*t->inp == '+' && (tk_pop(t), 1))
-                     ? true
-                     : !(*t->inp == '-' && (tk_pop(t), 1));
+
+        bool pos = true;
+        bool has_sign = false;
+        if (*t->inp == '+' && (tk_pop(t), 1)) {
+            pos = true;
+            has_sign = true;
+        } else if (*t->inp == '-' && (tk_pop(t), 1)) {
+            pos = false;
+            has_sign = true;
+        }
 
         uint8_t base = 10;
 
@@ -211,18 +219,25 @@ err_t tk_next(tokenizer_t *t, tok_t *out)
             }
         }
 
-        uint64_t lower
-            = (uint64_t)(is_double ? 0b1 : 0) | (uint64_t)(pos ? 0b10 : 0);
-        uint64_t upper;
+        uint64_t numdata;
+        numtype_t numtype;
+
         if (is_double) {
+            numtype = T_DOUBLE;
             double v = (double)whole + decimal;
             v = pos ? v : -v;
-            memcpy(&upper, &v, sizeof v);
+            memcpy(&numdata, &v, sizeof v);
+        } else if (has_sign) {
+            numtype = T_I64;
+            if (whole > INT64_MAX) return ERR_NUM_TOO_BIG;
+            numdata = pos ? whole : -(int64_t)whole;
         } else {
-            upper = pos ? whole : -(int64_t)whole;
+            assert(pos);
+            numtype = T_U64;
+            numdata = whole;
         }
 
-        *out = tok_create(TK_Number, upper, (void *)(size_t)lower);
+        *out = tok_create(TK_Number, numdata, (void *)(size_t)numtype);
         return OK;
     } else {
         char *start = t->inp;
