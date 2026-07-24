@@ -11,6 +11,6 @@ typedef struct Codegen {
 
 cg_t cg_create(symtbl_t symtbl);
 
-err_t cg_eval(cg_t *cg, bump_t *ally, ast_t **out);
+err_t cg_eval(cg_t *cg, bump_t *ally, ast_wl_t **out);
 
 #endif // H_CODEGEN

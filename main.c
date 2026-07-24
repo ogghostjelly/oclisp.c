@@ -14,7 +14,7 @@
 // (If in comtime context, add numbers, if in a runtime context. gen C)
 // values can be comptime (value known) or runtime (value unknown)
 
-void pprint(ast_t *ast);
+void pprint(ast_wol_t *ast);
 void printerr(err_t err, loc_t loc);
 
 int main()
@@ -27,22 +27,21 @@ int main()
     intern_t intern = intern_create(&ally);
     tokenizer_t tk = tk_create(inp);
 
-    ast_t ast;
+    ast_wl_t ast;
     err_t err = parse(&ally, &tk, &intern, &ast);
     if (err != OK) {
         printerr(err, tk.loc);
         goto cleanup_parse;
     }
 
-    pprint(&ast);
+    pprint(ast.inn);
     printf("\n");
 
     symtbl_t symtbl = symtbl_create(8, rand());
     cg_t cg = cg_create(symtbl);
-    ast_t *out = &ast;
+    ast_wl_t *out = &ast;
 
-    // ast_t *a = bump_malloc(&ally, sizeof(ast_t));
-    // *a = ast_create((loc_t){0, 0}, T_FN, 0, add);
+    // ast_wol_t a = ast_wol_create(&ally, T_FN, 0, add);
     // symtbl_insert(&symtbl, "+", 1, a);
 
     err = cg_eval(&cg, &ally, &out);
@@ -51,7 +50,7 @@ int main()
         goto cleanup_eval;
     }
 
-    pprint(out);
+    pprint(out->inn);
     printf("\n");
 
 cleanup_eval:
@@ -111,7 +110,7 @@ void printerr(err_t err, loc_t loc)
     printf(" (%i:%i)\n", loc.line, loc.col);
 }
 
-void pprint(ast_t *ast)
+void pprint(ast_wol_t *ast)
 {
     switch ((type_t)(ast->ptr >> 56)) {
     case T_NUMBER: {
@@ -155,51 +154,34 @@ void pprint(ast_t *ast)
         break;
     }
     case T_LIST: {
-        ast_t *ptr = (void *)(ast->ptr & 0xffffffffffffff);
-
         printf("(");
-        for (; ptr != NULL; ptr = (void *)(ptr->ptr & 0xffffffffffffff)) {
-            ast_t *ast = (void *)ptr->metadata;
-            pprint(ast);
-            printf(" ");
-        }
+        ast_wl_t *ptr = (void *)(ast->ptr & 0xffffffffffffff);
+        if (ptr != NULL) pprint(ptr->inn);
         printf(")");
         break;
     }
-    case T_LIST_NODE: {
-        ast_t *ptr = (void *)(ast->ptr & 0xffffffffffffff);
-
-        printf("|");
-        for (; ptr != NULL; ptr = (void *)(ptr->ptr & 0xffffffffffffff)) {
-            ast_t *ast = (void *)ptr->metadata;
-            pprint(ast);
-            printf(" ");
-        }
-        printf("|");
-        break;
-    }
     case T_ARRAY: {
-        ast_t *ptr = (void *)(ast->ptr & 0xffffffffffffff);
-
         printf("[");
-        for (; ptr != NULL; ptr = (void *)(ptr->ptr & 0xffffffffffffff)) {
-            ast_t *ast = (void *)ptr->metadata;
-            pprint(ast);
-            printf(" ");
-        }
+        ast_wl_t *ptr = (void *)(ast->ptr & 0xffffffffffffff);
+        if (ptr != NULL) pprint(ptr->inn);
         printf("]");
         break;
     }
     case T_COMPOUND: {
-        ast_t *ptr = (void *)(ast->ptr & 0xffffffffffffff);
-
         printf("{");
-        for (; ptr != NULL; ptr = (void *)(ptr->ptr & 0xffffffffffffff)) {
-            ast_t *ast = (void *)ptr->metadata;
-            pprint(ast);
+        ast_wl_t *ptr = (void *)(ast->ptr & 0xffffffffffffff);
+        if (ptr != NULL) pprint(ptr->inn);
+        printf("}");
+        break;
+    }
+    case T_LIST_NODE: {
+        ast_wl_t head = (ast_wl_t){ast, {0, 0}};
+        ast_wl_t *ptr = &head;
+        for (; ptr != NULL; ptr = (void *)(ptr->inn->ptr & 0xffffffffffffff)) {
+            ast_wl_t *ast = (void *)ptr->inn->metadata;
+            pprint(ast->inn);
             printf(" ");
         }
-        printf("}");
         break;
     }
     case T_FN: {

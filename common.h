@@ -1,5 +1,6 @@
 #ifndef H_COMMON
 #define H_COMMON
+#include "bump.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -113,7 +114,7 @@ typedef enum NumberType {
 // (1) flag. If ast is a macro it's parameters are not eval'ed before
 // being given. The lower 7 bytes of `metadata` are unused.
 // The signature of the function pointer is:
-// `err_t fn(cg_t *cg, bump_t *ally, ast_t **out, ast_t *params)`
+// `err_t fn(cg_t *cg, bump_t *ally, ast_wl_t **out, ast_wl_t *params)`
 // ```
 // ptr
 // |- 1 -|--- 7 ---|
@@ -124,10 +125,18 @@ typedef enum NumberType {
 // |flags|         |
 // |-----|---------|
 // ```
-typedef struct Ast {
+typedef struct AstWithoutLocation {
     size_t ptr;
     uint64_t metadata;
+} ast_wol_t;
+
+typedef struct AstWithLocation {
+    ast_wol_t *inn;
     loc_t loc;
-} ast_t;
+} ast_wl_t;
+
+ast_wol_t ast_wol_create(type_t tag, uint64_t md, void *ptr);
+ast_wl_t
+ast_wl_create(bump_t *ally, loc_t loc, type_t tag, uint64_t md, void *ptr);
 
 #endif // H_COMMON

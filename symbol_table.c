@@ -10,7 +10,7 @@ uint32_t murmur3(const char *key, const size_t len, uint32_t seed);
 typedef struct SymbolTableBucket {
     char *key;
     size_t klen;
-    ast_t *value;
+    ast_wol_t *value;
 } symtbl_bucket_t;
 
 symtbl_t symtbl_create(size_t cap_exp, uint32_t seed)
@@ -36,7 +36,7 @@ bool slicecmp(char *a, size_t alen, char *b, size_t blen)
     return true;
 }
 
-void symtbl_insert(symtbl_t *tbl, char *key, size_t len, ast_t *value)
+void symtbl_insert(symtbl_t *tbl, char *key, size_t len, ast_wol_t *value)
 {
 retry: {
     uint32_t idx = symtbl_hashidx(tbl, key, len);
@@ -61,7 +61,7 @@ retry: {
 }
 }
 
-ast_t *symtbl_get(symtbl_t *tbl, char *key, size_t len)
+ast_wol_t *symtbl_get(symtbl_t *tbl, char *key, size_t len)
 {
     uint32_t idx = symtbl_hashidx(tbl, key, len);
     symtbl_bucket_t *buck = &tbl->buckets[idx];
