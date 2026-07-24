@@ -65,48 +65,47 @@ void printerr(err_t err, loc_t loc)
     switch (err) {
     case OK:
         printf("ok");
-        break;
+        goto end;
     case ERR_EOF:
     case ERR_UNEXPECTED_EOF:
         printf("unexpected eof");
-        break;
+        goto end;
     case ERR_INVALID_DIGIT:
         printf("invalid digit");
-        break;
+        goto end;
     case ERR_UNOPENED_PAREN:
         printf("missing opening '('");
-        break;
+        goto end;
     case ERR_UNOPENED_BRACK:
         printf("missing opening '['");
-        break;
+        goto end;
     case ERR_UNOPENED_CURLY:
         printf("missing opening '{'");
-        break;
+        goto end;
     case ERR_UNCLOSED_PAREN:
         printf("missing closing ')'");
-        break;
+        goto end;
     case ERR_UNCLOSED_BRACK:
         printf("missing closing ']'");
-        break;
+        goto end;
     case ERR_UNCLOSED_CURLY:
         printf("missing closing '}'");
-        break;
+        goto end;
     case ERR_SYMBOL_NOT_FOUND:
         printf("symbol not found");
-        break;
+        goto end;
     case ERR_NOT_APPLICABLE:
         printf("cannot call a non-function type");
-        break;
+        goto end;
     case ERR_INVALID_TYPE:
         printf("invalid type");
-        break;
+        goto end;
     case ERR_NUM_TOO_BIG:
         printf("number too big");
-        break;
-    default:
-        printf("idkkkk :)");
-        break;
+        goto end;
     }
+    assert(0 && "unknown error (ICE)");
+end:
     printf(" (%i:%i)\n", loc.line, loc.col);
 }
 
