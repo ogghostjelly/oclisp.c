@@ -113,8 +113,7 @@ typedef enum NumberType {
 // contains a `flags` field. The first bit of `flags` is a function (0) or macro
 // (1) flag. If ast is a macro it's parameters are not eval'ed before
 // being given. The lower 7 bytes of `metadata` are unused.
-// The signature of the function pointer is:
-// `err_t fn(cg_t *cg, bump_t *ally, ast_wl_t **out, ast_wl_t *params)`
+// The signature of the function pointer is
 // ```
 // ptr
 // |- 1 -|--- 7 ---|
@@ -134,9 +133,5 @@ typedef struct AstWithLocation {
     ast_wol_t *inn;
     loc_t loc;
 } ast_wl_t;
-
-ast_wol_t ast_wol_create(type_t tag, uint64_t md, void *ptr);
-ast_wl_t
-ast_wl_create(bump_t *ally, loc_t loc, type_t tag, uint64_t md, void *ptr);
 
 #endif // H_COMMON

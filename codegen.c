@@ -1,6 +1,7 @@
 #include "codegen.h"
 #include "bump.h"
 #include "common.h"
+#include "helper.h"
 #include "symbol_table.h"
 #include <assert.h>
 #include <stdbool.h>
@@ -10,7 +11,15 @@ uint32_t murmur3(const char *key, const size_t len, uint32_t seed);
 
 err_t cg_eval_seq(cg_t *cg, bump_t *ally, ast_wl_t **out);
 
-cg_t cg_create(symtbl_t symtbl) { return (cg_t){{0, 0}, symtbl}; }
+cg_t cg_create(symtbl_t *symtbl, intern_t *intern)
+{
+    return (cg_t){
+        false,
+        {0, 0},
+        symtbl,
+        intern,
+    };
+}
 
 // transform ast to its evaluated form.
 err_t cg_eval(cg_t *cg, bump_t *ally, ast_wl_t **out)
@@ -29,7 +38,7 @@ err_t cg_eval(cg_t *cg, bump_t *ally, ast_wl_t **out)
     case T_SYMBOL: {
         char *ptr = (char *)(ast->inn->ptr & 0xffffffffffffff);
         size_t len = ast->inn->metadata;
-        ast_wol_t *val = symtbl_get(&cg->sym, ptr, len);
+        ast_wol_t *val = symtbl_get(cg->sym, ptr, len);
         if (val == NULL) return ERR_SYMBOL_NOT_FOUND;
         *out = bump_malloc(ally, sizeof(ast_wl_t));
         **out = (ast_wl_t){val, ast->loc};
@@ -54,9 +63,11 @@ err_t cg_eval(cg_t *cg, bump_t *ally, ast_wl_t **out)
     }
     case T_LIST: {
         ast_wl_t *head = (ast_wl_t *)(ast->inn->ptr & 0xffffffffffffff);
+        size_t len = ast->inn->metadata;
         if (head == NULL) return OK;
         ast_wl_t *fst = (ast_wl_t *)head->inn->metadata;
         ast_wl_t *rest = (ast_wl_t *)(head->inn->ptr & 0xffffffffffffff);
+        size_t restlen = len - 1;
 
         err_t err = cg_eval(cg, ally, &fst);
         if (err != OK) return err;
@@ -66,8 +77,8 @@ err_t cg_eval(cg_t *cg, bump_t *ally, ast_wl_t **out)
         }
 
         uint8_t flags = (fst->inn->metadata >> 56);
-        err_t (*fn)(cg_t *cg, bump_t *ally, ast_wl_t **out, ast_wl_t *params)
-            = (void *)(fst->inn->ptr & 0xffffffffffffff);
+
+        userfn_t fn = (void *)(fst->inn->ptr & 0xffffffffffffff);
 
         bool is_macro = flags & 0b1;
         if (!is_macro && rest != NULL) {
@@ -75,10 +86,13 @@ err_t cg_eval(cg_t *cg, bump_t *ally, ast_wl_t **out)
             if (err != OK) return err;
         }
 
-        *out = NULL;
-        err = fn(cg, ally, out, rest);
+        ast_wol_t *ret = bump_malloc(ally, sizeof(ast_wol_t));
+        ast_wol_t params = ast_wol_create(T_LIST, restlen, rest);
+        err = fn(cg, ally, ret, params);
         if (err != OK) return err;
-        assert(*out != NULL);
+
+        *out = bump_malloc(ally, sizeof(ast_wl_t));
+        **out = (ast_wl_t){ret, ast->loc};
 
         return OK;
     }

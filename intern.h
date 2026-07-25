@@ -3,16 +3,17 @@
 #ifndef H_INTERN
 #define H_INTERN
 #include "bump.h"
+#include "common.h"
 #include <stddef.h>
 #include <stdint.h>
 
 typedef struct Interner {
-    char *value;
+    ast_wol_t *value;
     struct Interner *buckets;
 } intern_t;
 
 intern_t intern_create(bump_t *ally);
 
-char *intern_insert(intern_t *intern, bump_t *ally, char *key, size_t len);
+ast_wol_t *intern_insert(intern_t *intern, bump_t *ally, char *key, size_t len);
 
 #endif // H_INTERN

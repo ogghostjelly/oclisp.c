@@ -8,7 +8,7 @@
 uint32_t murmur3(const char *key, const size_t len, uint32_t seed);
 
 typedef struct SymbolTableBucket {
-    char *key;
+    const char *key;
     size_t klen;
     ast_wol_t *value;
 } symtbl_bucket_t;
@@ -19,7 +19,8 @@ symtbl_t symtbl_create(size_t cap_exp, uint32_t seed)
     return (symtbl_t){seed, cap_exp, buckets};
 }
 
-static inline uint32_t symtbl_hashidx(symtbl_t *tbl, char *key, size_t len)
+static inline uint32_t
+symtbl_hashidx(symtbl_t *tbl, const char *key, size_t len)
 {
     uint32_t hash = murmur3(key, len, tbl->seed);
     // hash % 2**cap_exp
@@ -27,7 +28,7 @@ static inline uint32_t symtbl_hashidx(symtbl_t *tbl, char *key, size_t len)
     return idx;
 }
 
-bool slicecmp(char *a, size_t alen, char *b, size_t blen)
+bool slicecmp(const char *a, size_t alen, const char *b, size_t blen)
 {
     if (alen != blen) return false;
     for (int i = 0; i < alen; i++) {
@@ -36,7 +37,7 @@ bool slicecmp(char *a, size_t alen, char *b, size_t blen)
     return true;
 }
 
-void symtbl_insert(symtbl_t *tbl, char *key, size_t len, ast_wol_t *value)
+void symtbl_insert(symtbl_t *tbl, const char *key, size_t len, ast_wol_t *value)
 {
 retry: {
     uint32_t idx = symtbl_hashidx(tbl, key, len);

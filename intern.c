@@ -1,5 +1,7 @@
 #include "intern.h"
 #include "bump.h"
+#include "common.h"
+#include "helper.h"
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,7 +17,7 @@ intern_t intern_create(bump_t *ally)
     };
 }
 
-char *intern_insert(intern_t *intern, bump_t *ally, char *key, size_t len)
+ast_wol_t *intern_insert(intern_t *intern, bump_t *ally, char *key, size_t len)
 {
     for (int i = 0; i < len; i++) {
         if (intern->buckets == NULL) *intern = intern_create(ally);
@@ -27,7 +29,9 @@ char *intern_insert(intern_t *intern, bump_t *ally, char *key, size_t len)
         char *k = bump_malloc(ally, len + 1);
         memcpy(k, key, len);
         k[len] = '\0';
-        intern->value = k;
+        ast_wol_t *v = bump_malloc(ally, sizeof(ast_wol_t));
+        *v = ast_wol_create(T_SYMBOL, len, k);
+        intern->value = v;
     }
 
     return intern->value;

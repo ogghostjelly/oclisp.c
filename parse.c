@@ -1,6 +1,7 @@
 #include "parse.h"
 #include "bump.h"
 #include "common.h"
+#include "helper.h"
 #include "intern.h"
 #include <assert.h>
 #include <stdio.h>
@@ -98,8 +99,8 @@ err_t parse_ast(parse_opt_t o, tok_t tok)
     case TK_Symbol: {
         size_t inlen = tok.metadata;
         char *in = (char *)(tok.ptr & 0xffffffffffffff);
-        char *ptr = intern_insert(o.intern, o.ally, in, inlen);
-        *o.ret = ast_wl_create(o.ally, o.loc, T_SYMBOL, inlen, ptr);
+        ast_wol_t *v = intern_insert(o.intern, o.ally, in, inlen);
+        *o.ret = (ast_wl_t){v, o.loc};
         return OK;
     }
     case TK_Number:

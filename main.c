@@ -1,6 +1,7 @@
 #include "bump.h"
 #include "codegen.h"
 #include "common.h"
+#include "intern.h"
 #include "parse.h"
 #include "symbol_table.h"
 #include "tokenize.h"
@@ -10,12 +11,36 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define H_HELPER_IMPL
+#include "helper.h"
+
 // TODO: implement C code-gen
-// (If in comtime context, add numbers, if in a runtime context. gen C)
+// (If in comptime context, add numbers, if in a runtime context. gen C)
 // values can be comptime (value known) or runtime (value unknown)
+// TODO: don't round-trip from ptr->int->ptr
+// TODO: better helper functions, for cons-ing lists and creating symbols
 
 void pprint(ast_wol_t *ast);
 void printerr(err_t err, loc_t loc);
+
+err_t add(cg_t *cg, bump_t *ally, ast_wol_t *out, ast_wol_t params)
+{
+    if (cg->execute) {
+        assert(0 && "fuck! (comptime addition not yet supported)");
+    } else {
+        ast_wol_t *k = intern_insert(cg->intern, ally, "+", 1);
+        ast_wl_t *sym = bump_malloc(ally, sizeof(ast_wl_t));
+        *sym = (ast_wl_t){k, cg->loc};
+
+        ast_wl_t *old_head = (void *)(params.ptr & 0xffffffffffffff);
+        ast_wl_t *new_head = bump_malloc(ally, sizeof(ast_wl_t));
+        *new_head
+            = ast_wl_create(ally, cg->loc, T_LIST_NODE, (size_t)sym, old_head);
+
+        *out = ast_wol_create(T_LIST, params.metadata + 1, new_head);
+        return OK;
+    }
+}
 
 int main()
 {
@@ -38,11 +63,10 @@ int main()
     printf("\n");
 
     symtbl_t symtbl = symtbl_create(8, rand());
-    cg_t cg = cg_create(symtbl);
+    cg_t cg = cg_create(&symtbl, &intern);
     ast_wl_t *out = &ast;
 
-    // ast_wol_t a = ast_wol_create(&ally, T_FN, 0, add);
-    // symtbl_insert(&symtbl, "+", 1, a);
+    symtbl_insert_fn(&ally, &symtbl, "+", add);
 
     err = cg_eval(&cg, &ally, &out);
     if (err != OK) {
