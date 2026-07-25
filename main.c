@@ -14,31 +14,88 @@
 #define H_HELPER_IMPL
 #include "helper.h"
 
-// TODO: implement C code-gen
-// (If in comptime context, add numbers, if in a runtime context. gen C)
-// values can be comptime (value known) or runtime (value unknown)
-// TODO: better helper functions, for cons-ing lists and creating symbols
+// What do I do? Write helper functions for type-checking then type-check
+// parameters in cg_add and printf the result in parenthesis. *out will be
+// the type of the output.
+
+// TODO: implement C code-gen in cg_eval
+// Here is how this is going to work.
+// The transpiler gets lisp and outputs comptime C which outputs runtime C.
+// So it's lisp->C->C. The middle C (named IR C) executes the comptime code and
+// generates the actual output C code.
+//
+// * lisp phase, 1:1 lisp->C transformation.
+// * IR C phase, executes the comptime code and outputs the runtime code.
+// * C phase, finally runtime C code that executes on the machine.
+//
+// Example:
+// fn cg_add(a, b) {
+//     typecheck::<number>(a, b);
+//     // returns an rvalue, can also return a binding like `varname`
+//     return f"({a}+{b})";
+// }
+//
+// fn cg_eval(expr) {
+//     let number(a, b) = expr;
+//
+//     if comptime {
+//         printf("{cg_add(a, b)}")
+//     } else {
+//         printf("printf("{cg_add(a, b)}")")
+//     }
+// }
+//
+// Some notes on decisions:
+// - KISS. Use strings/print to stdout. No complexity.
+// - Type-check in the generation functions, not as an external thing, because
+//   type-checking code can be complicated/specific to the operation being
+//   performed
+// - Type-check as much as possible, DO NOT let errors crop up
+//   down-stream in C. No implicit behaviour, use casting where you can.
+// - Macros can be implemented later on. But for now do (comptime ...) and
+//   (runtime ...) keywords. Because macros are a subset of comptime/runtime.
+//
+// More notes: In the first phase (lisp->C) you DON'T need another phase for
+// lisp->AST C->C. It seems like you would because type-checked AST no temporary
+// strings but you have all the information you need before any extra passes.
+// (Don't do any extra type-checking passes, lisp->C->C is all you need.).
+// Extra type-checking passes are only neccessary for type inference which we
+// don't do.
+//
+// More example:
+// Input: (define (x i32) (+ 1 (+ 1 1)))
+//
+// // In reality this function will just print to stdout,
+// // instead of creating intermediate strings.
+// cg_define(name, params) string {
+//     (name, type) = name.typecheck::<(symbol, type)>();
+//     value = params.one();
+//     return f"{type} {name} = {value.eval()}";
+// }
+//
+// Output: int32_t x = 1+(1+1);
 
 void pprint(ast_wol_t *ast);
 void printerr(err_t err, loc_t loc);
 
 err_t add(cg_t *cg, bump_t *ally, ast_wol_t *out, ast_wol_t params)
 {
-    if (cg->execute) {
-        assert(0 && "fuck! (comptime addition not yet supported)");
-    } else {
-        ast_wol_t *k = intern_insert(cg->intern, ally, "+", 1);
-        ast_wl_t *sym = bump_malloc(ally, sizeof(ast_wl_t));
-        *sym = (ast_wl_t){k, cg->loc};
+    ast_wl_t *head = (void *)(params.ptr & 0xffffffffffffff);
+    if (head == NULL) return ERR_ARITY_MISMATCH;
 
-        ast_wl_t *old_head = (void *)(params.ptr & 0xffffffffffffff);
-        ast_wl_t *new_head = bump_malloc(ally, sizeof(ast_wl_t));
-        *new_head = ast_wl_create(ally, cg->loc, T_LIST_NODE, (uintptr_t)sym,
-                                  old_head);
+    ast_wl_t *fst = (void *)head->inn->metadata;
+    // type-check fst list node
 
-        *out = ast_wol_create(T_LIST, params.metadata + 1, new_head);
-        return OK;
+    ast_wl_t *ptr = (void *)(head->inn->ptr & 0xffffffffffffff);
+    for (; ptr != NULL; ptr = (void *)(ptr->inn->ptr & 0xffffffffffffff)) {
+        // type-check the rest of the nodes
     }
+
+    // then add them together, like (+ a b c) -> "a+b+c"
+    // also you need to cast them and ensure no weird C implicit-ness
+    // also you can coerce integers according to some rules, see numtype_t
+
+    assert(0 && "TODO");
 }
 
 int main()
@@ -124,6 +181,9 @@ void printerr(err_t err, loc_t loc)
         printf("invalid type");
         goto end;
     case ERR_NUM_TOO_BIG:
+        printf("number too big");
+        goto end;
+    case ERR_ARITY_MISMATCH:
         printf("number too big");
         goto end;
     }

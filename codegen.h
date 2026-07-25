@@ -7,7 +7,7 @@
 #include <stdbool.h>
 
 typedef struct Codegen {
-    bool execute;
+    bool comptime;
     loc_t loc;
     symtbl_t *sym;
     intern_t *intern;

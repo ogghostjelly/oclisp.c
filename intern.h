@@ -14,6 +14,7 @@ typedef struct Interner {
 
 intern_t intern_create(bump_t *ally);
 
-ast_wol_t *intern_insert(intern_t *intern, bump_t *ally, char *key, size_t len);
+ast_wol_t *
+intern_insert(intern_t *intern, bump_t *ally, const char *key, size_t len);
 
 #endif // H_INTERN

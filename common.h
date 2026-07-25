@@ -24,6 +24,7 @@ typedef enum Error {
     ERR_SYMBOL_NOT_FOUND,
     ERR_NOT_APPLICABLE,
     ERR_INVALID_TYPE,
+    ERR_ARITY_MISMATCH,
 } err_t;
 
 typedef struct Location {
