@@ -58,7 +58,7 @@ err_t cg_eval(cg_t *cg, bump_t *ally, ast_wl_t **out)
         }
 
         *out = bump_malloc(ally, sizeof(ast_wl_t));
-        **out = ast_wl_create(ally, ast->loc, T_LIST_NODE, (size_t)value, next);
+        **out = ast_wl_create(ally, ast->loc, T_LIST_NODE, (uintptr_t)value, next);
         return OK;
     }
     case T_LIST: {

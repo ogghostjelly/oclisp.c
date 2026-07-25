@@ -83,7 +83,7 @@ typedef enum TokenType {
 // |---------------|
 // ```
 typedef struct Token {
-    size_t ptr;
+    uintptr_t ptr;
     uint64_t metadata;
 } tok_t;
 

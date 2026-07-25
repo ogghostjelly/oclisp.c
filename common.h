@@ -125,7 +125,7 @@ typedef enum NumberType {
 // |-----|---------|
 // ```
 typedef struct AstWithoutLocation {
-    size_t ptr;
+    uintptr_t ptr;
     uint64_t metadata;
 } ast_wol_t;
 

@@ -34,7 +34,7 @@ void symtbl_insert_fn(bump_t *ally, symtbl_t *tbl, const char *key, userfn_t fn)
 ast_wol_t ast_wol_create(type_t tag, uint64_t md, void *ptr)
 {
     return (ast_wol_t){
-        (size_t)ptr & ~(0xfful << 56) | ((size_t)tag << 56),
+        (uintptr_t)ptr & ~(0xfful << 56) | ((uintptr_t)tag << 56),
         md,
     };
 }

@@ -11,7 +11,7 @@ tokenizer_t tk_create(char *inp) { return (tokenizer_t){inp, 1, 0}; }
 tok_t tok_create(token_type_t tag, uint64_t md, void *ptr)
 {
     return (tok_t){
-        (size_t)ptr & ~(0xfful << 56) | ((size_t)tag << 56),
+        (uintptr_t)ptr & ~(0xfful << 56) | ((uintptr_t)tag << 56),
         md,
     };
 }
@@ -237,7 +237,7 @@ err_t tk_next(tokenizer_t *t, tok_t *out)
             numdata = whole;
         }
 
-        *out = tok_create(TK_Number, numdata, (void *)(size_t)numtype);
+        *out = tok_create(TK_Number, numdata, (void *)(uintptr_t)numtype);
         return OK;
     } else {
         char *start = t->inp;

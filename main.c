@@ -17,7 +17,6 @@
 // TODO: implement C code-gen
 // (If in comptime context, add numbers, if in a runtime context. gen C)
 // values can be comptime (value known) or runtime (value unknown)
-// TODO: don't round-trip from ptr->int->ptr
 // TODO: better helper functions, for cons-ing lists and creating symbols
 
 void pprint(ast_wol_t *ast);
@@ -34,8 +33,8 @@ err_t add(cg_t *cg, bump_t *ally, ast_wol_t *out, ast_wol_t params)
 
         ast_wl_t *old_head = (void *)(params.ptr & 0xffffffffffffff);
         ast_wl_t *new_head = bump_malloc(ally, sizeof(ast_wl_t));
-        *new_head
-            = ast_wl_create(ally, cg->loc, T_LIST_NODE, (size_t)sym, old_head);
+        *new_head = ast_wl_create(ally, cg->loc, T_LIST_NODE, (uintptr_t)sym,
+                                  old_head);
 
         *out = ast_wol_create(T_LIST, params.metadata + 1, new_head);
         return OK;

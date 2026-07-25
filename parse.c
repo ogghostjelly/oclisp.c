@@ -140,10 +140,10 @@ err_t parse_list(parse_opt_t o, parse_ls_opt_t ls)
         if (err != OK) return err;
 
         ast_wl_t *this = bump_malloc(o.ally, sizeof(ast_wl_t));
-        *this = ast_wl_create(o.ally, loc, T_LIST_NODE, (size_t)ast, NULL);
+        *this = ast_wl_create(o.ally, loc, T_LIST_NODE, (uintptr_t)ast, NULL);
 
         // set next node of previous node to this.
-        if (prev != NULL) prev->inn->ptr |= (size_t)this;
+        if (prev != NULL) prev->inn->ptr |= (uintptr_t)this;
         // if fst is unset, fst node is this.
         if (fst == NULL) fst = this;
         // set previous node to this.
@@ -167,8 +167,8 @@ err_t parse_shorthand(parse_opt_t o, char const *name)
 
     ast_wl_t *fst = bump_malloc(o.ally, sizeof(ast_wl_t));
     ast_wl_t *snd = bump_malloc(o.ally, sizeof(ast_wl_t));
-    *snd = ast_wl_create(o.ally, ast->loc, T_LIST_NODE, (size_t)ast, NULL);
-    *fst = ast_wl_create(o.ally, o.loc, T_LIST_NODE, (size_t)sym, snd);
+    *snd = ast_wl_create(o.ally, ast->loc, T_LIST_NODE, (uintptr_t)ast, NULL);
+    *fst = ast_wl_create(o.ally, o.loc, T_LIST_NODE, (uintptr_t)sym, snd);
     *o.ret = ast_wl_create(o.ally, o.loc, T_LIST, 2, fst);
     return OK;
 }
