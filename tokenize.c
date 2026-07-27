@@ -42,6 +42,8 @@ bool tk_delim(char ch)
     case '\'':
     case '`':
     case ',':
+    case '#':
+    case '@':
     case '"':
     case ';':
     case '\0':
@@ -117,6 +119,14 @@ err_t tk_next(tokenizer_t *t, tok_t *out)
             *out = tok_create(TK_Unquote, 0, 0);
             return OK;
         }
+    case '#':
+        tk_pop(t);
+        *out = tok_create(TK_Comptime, 0, 0);
+        return OK;
+    case '@':
+        tk_pop(t);
+        *out = tok_create(TK_Runtime, 0, 0);
+        return OK;
     case '"':
         tk_pop(t);
         char *start = t->inp;

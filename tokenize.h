@@ -22,6 +22,8 @@ typedef enum TokenType {
     TK_Quasiquote,
     TK_Unquote,
     TK_SpliceUnquote,
+    TK_Comptime,
+    TK_Runtime,
     TK_UnescapedString,
     TK_Number,
     TK_Symbol,

@@ -14,7 +14,7 @@
 #define H_HELPER_IMPL
 #include "helper.h"
 
-// TODO: anynum type that coerces to anything.
+// TODO: anynum type that coerces to anything or default (i32).
 
 // What do I do? Write helper functions for type-checking then type-check
 // parameters in cg_add and printf the result in parenthesis. *out will be

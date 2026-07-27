@@ -3,6 +3,7 @@
 #include "common.h"
 #include "helper.h"
 #include "intern.h"
+#include "tokenize.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,6 +76,10 @@ err_t parse_ast(parse_opt_t o, tok_t tok)
         return parse_shorthand(o, "unquote");
     case TK_SpliceUnquote:
         return parse_shorthand(o, "splice-unquote");
+    case TK_Comptime:
+        return parse_shorthand(o, "comptime");
+    case TK_Runtime:
+        return parse_shorthand(o, "runtime");
     case TK_UnescapedString: {
         size_t inlen = tok.metadata;
         char *in = (char *)(tok.ptr & 0xffffffffffffff);
