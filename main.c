@@ -14,6 +14,8 @@
 #define H_HELPER_IMPL
 #include "helper.h"
 
+// TODO: anynum type that coerces to anything.
+
 // What do I do? Write helper functions for type-checking then type-check
 // parameters in cg_add and printf the result in parenthesis. *out will be
 // the type of the output.
@@ -240,13 +242,6 @@ void pprint(ast_wol_t *ast)
         ast_wl_t *ptr = (void *)(ast->ptr & 0xffffffffffffff);
         if (ptr != NULL) pprint(ptr->inn);
         printf(")");
-        break;
-    }
-    case T_ARRAY: {
-        printf("[");
-        ast_wl_t *ptr = (void *)(ast->ptr & 0xffffffffffffff);
-        if (ptr != NULL) pprint(ptr->inn);
-        printf("]");
         break;
     }
     case T_COMPOUND: {

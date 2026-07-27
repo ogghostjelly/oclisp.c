@@ -53,7 +53,7 @@ err_t parse_ast(parse_opt_t o, tok_t tok)
     }
     case TK_LBrack: {
         parse_ls_opt_t ls = {
-            T_ARRAY,
+            T_LIST,
             TK_RBrack,
             ERR_UNCLOSED_BRACK,
         };

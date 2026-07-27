@@ -39,7 +39,6 @@ typedef enum Type {
     T_STRING,
     T_LIST_NODE,
     T_LIST,
-    T_ARRAY,
     T_COMPOUND,
     T_FN,
 } type_t;
