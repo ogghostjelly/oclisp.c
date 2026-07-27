@@ -53,6 +53,10 @@ typedef enum Type {
 //   if sizeof(signed T) >= sizeof(signed number)
 //   signed number can never coerce to unsigned number
 // float coerces to double.
+//
+// T_UNKNOWN_* number types are special.
+// They coerce to any number that can fit their value.
+// You cannot perform any arithmetic on them until you give them a solid type.
 typedef enum NumberType {
     T_U8,
     T_U16,
@@ -64,6 +68,10 @@ typedef enum NumberType {
     T_I64,
     T_FLOAT,
     T_DOUBLE,
+
+    T_UNKNOWN_SINT,
+    T_UNKNOWN_UINT,
+    T_UNKNOWN_REAL,
 } numtype_t;
 
 // An ast node is 16 bytes, it contains two fields, `ptr` and `metadata`.

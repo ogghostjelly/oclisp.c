@@ -14,8 +14,6 @@
 #define H_HELPER_IMPL
 #include "helper.h"
 
-// TODO: anynum type that coerces to anything or default (i32).
-
 // What do I do? Write helper functions for type-checking then type-check
 // parameters in cg_add and printf the result in parenthesis. *out will be
 // the type of the output.
@@ -204,12 +202,14 @@ void pprint(ast_wol_t *ast)
         case T_U16:
         case T_U32:
         case T_U64:
+        case T_UNKNOWN_UINT:
             printf("%lu", ast->metadata);
             break;
         case T_I8:
         case T_I16:
         case T_I32:
         case T_I64:
+        case T_UNKNOWN_SINT:
             printf("%li", ast->metadata);
             break;
         case T_FLOAT: {
@@ -218,6 +218,7 @@ void pprint(ast_wol_t *ast)
             printf("%f", v);
             break;
         }
+        case T_UNKNOWN_REAL:
         case T_DOUBLE: {
             double v;
             memcpy(&v, &ast->metadata, sizeof(double));
