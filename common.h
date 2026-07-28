@@ -33,15 +33,15 @@ typedef struct Location {
 } loc_t;
 
 // The type of an ast node.
-typedef enum Type {
-    T_NUMBER,
-    T_SYMBOL,
-    T_STRING,
-    T_LIST_NODE,
-    T_LIST,
-    T_COMPOUND,
-    T_FN,
-} type_t;
+typedef enum AstType {
+    AST_NUMBER,
+    AST_SYMBOL,
+    AST_STRING,
+    AST_LIST_NODE,
+    AST_LIST,
+    AST_COMPOUND,
+    AST_FN,
+} ast_type_t;
 
 // Numbers can silently coerce to any other type that fits its value.
 // Silent coercion will never be lossy, truncate, overflow, or error.
@@ -54,25 +54,31 @@ typedef enum Type {
 //   signed number can never coerce to unsigned number
 // float coerces to double.
 //
-// T_UNKNOWN_* number types are special.
+// NT_UINT, NT_SINT, NT_REAL number types are special.
 // They coerce to any number that can fit their value.
-// You cannot perform any arithmetic on them until you give them a solid type.
+// You cannot perform any arithmetic on them until you give them a solid
+// type, and they will error if you try to convert them into C.
 typedef enum NumberType {
-    T_U8,
-    T_U16,
-    T_U32,
-    T_U64,
+    AST_NT_UINT,
+    AST_NT_SINT,
+    AST_NT_REAL,
+} ast_numtype_t;
+
+/*typedef enum Type {
+    T_UINT,
+    T_SINT,
+    T_REAL,
     T_I8,
+    T_U8,
     T_I16,
+    T_U16,
     T_I32,
+    T_U32,
     T_I64,
+    T_U64,
     T_FLOAT,
     T_DOUBLE,
-
-    T_UNKNOWN_SINT,
-    T_UNKNOWN_UINT,
-    T_UNKNOWN_REAL,
-} numtype_t;
+} type_t;*/
 
 // An ast node is 16 bytes, it contains two fields, `ptr` and `metadata`.
 // The highest byte (MSB) of the ptr field is called
@@ -84,10 +90,11 @@ typedef enum NumberType {
 // null-terminated. The length does not include the null byte. See
 // `token_type_t` in `tokenize.h` for TK_* variants.
 //
-// If the tag is a T_Number the structure is the same as a TK_NUMBER. See
-// `token_type_t` in `tokenize.h` for TK_* variants.
+// If the tag is any of the T_* number types the structure is the same as a
+// TK_NUMBER except there is no lower part of ptr. See `token_type_t` in
+// `tokenize.h` for TK_* variants.
 //
-// If the tag is a T_LIST, T_ARRAY, or T_COMPOUND,
+// If the tag is a T_LIST, or T_COMPOUND,
 // the lower 7 bytes of `ptr` is a pointer to a T_LIST_NODE which is the start
 // of the list or NULL if the list is empty. `metadata` is the length of the
 // list.

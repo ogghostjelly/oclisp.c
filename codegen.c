@@ -7,9 +7,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 
-uint32_t murmur3(const char *key, const size_t len, uint32_t seed);
-
-err_t cg_eval_seq(cg_t *cg, bump_t *ally, ast_wl_t **out, type_t type);
+err_t cg_eval_seq(cg_t *cg, bump_t *ally, ast_wl_t **out, ast_type_t type);
 
 cg_t cg_create(symtbl_t *symtbl, intern_t *intern)
 {
@@ -29,13 +27,13 @@ err_t cg_eval(cg_t *cg, bump_t *ally, ast_wl_t **out)
     ast_wl_t *ast = *out;
     cg->loc = ast->loc;
 
-    switch ((type_t)(ast->inn->ptr >> 56)) {
-    case T_NUMBER:
-    case T_STRING:
-    case T_FN:
+    switch ((ast_type_t)(ast->inn->ptr >> 56)) {
+    case AST_STRING:
+    case AST_FN:
+    case AST_NUMBER:
         *out = ast;
         return OK;
-    case T_SYMBOL: {
+    case AST_SYMBOL: {
         char *ptr = (char *)(ast->inn->ptr & 0xffffffffffffff);
         size_t len = ast->inn->metadata;
         ast_wol_t *val = symtbl_get(cg->sym, ptr, len);
@@ -44,7 +42,7 @@ err_t cg_eval(cg_t *cg, bump_t *ally, ast_wl_t **out)
         **out = (ast_wl_t){val, ast->loc};
         return OK;
     }
-    case T_LIST_NODE: {
+    case AST_LIST_NODE: {
         ast_wl_t *next = (ast_wl_t *)(ast->inn->ptr & 0xffffffffffffff);
         ast_wl_t *value = (ast_wl_t *)ast->inn->metadata;
 
@@ -58,11 +56,11 @@ err_t cg_eval(cg_t *cg, bump_t *ally, ast_wl_t **out)
         }
 
         *out = bump_malloc(ally, sizeof(ast_wl_t));
-        **out = ast_wl_create(ally, ast->loc, T_LIST_NODE, (uintptr_t)value,
+        **out = ast_wl_create(ally, ast->loc, AST_LIST_NODE, (uintptr_t)value,
                               next);
         return OK;
     }
-    case T_LIST: {
+    case AST_LIST: {
         ast_wl_t *head = (ast_wl_t *)(ast->inn->ptr & 0xffffffffffffff);
         size_t len = ast->inn->metadata;
         if (head == NULL) return OK;
@@ -73,7 +71,7 @@ err_t cg_eval(cg_t *cg, bump_t *ally, ast_wl_t **out)
         err_t err = cg_eval(cg, ally, &fst);
         if (err != OK) return err;
 
-        if ((type_t)(fst->inn->ptr >> 56) != T_FN) {
+        if ((ast_type_t)(fst->inn->ptr >> 56) != AST_FN) {
             return ERR_NOT_APPLICABLE;
         }
 
@@ -88,7 +86,7 @@ err_t cg_eval(cg_t *cg, bump_t *ally, ast_wl_t **out)
         }
 
         ast_wol_t *ret = bump_malloc(ally, sizeof(ast_wol_t));
-        ast_wol_t params = ast_wol_create(T_LIST, restlen, rest);
+        ast_wol_t params = ast_wol_create(AST_LIST, restlen, rest);
         err = fn(cg, ally, ret, params);
         if (err != OK) return err;
 
@@ -97,20 +95,17 @@ err_t cg_eval(cg_t *cg, bump_t *ally, ast_wl_t **out)
 
         return OK;
     }
-    case T_COMPOUND:
-        return cg_eval_seq(cg, ally, out, T_COMPOUND);
+    case AST_COMPOUND: {
+        ast_wl_t *ast = *out;
+        cg->loc = ast->loc;
+        ast_wl_t *head = (ast_wl_t *)(ast->inn->ptr & 0xffffffffffffff);
+        if (head == NULL) return OK;
+        err_t err = cg_eval(cg, ally, &head);
+        if (err != OK) return err;
+        *out = bump_malloc(ally, sizeof(ast_wl_t));
+        **out = ast_wl_create(ally, ast->loc, AST_COMPOUND, ast->inn->metadata,
+                              head);
+        return OK;
     }
-}
-
-err_t cg_eval_seq(cg_t *cg, bump_t *ally, ast_wl_t **out, type_t type)
-{
-    ast_wl_t *ast = *out;
-    cg->loc = ast->loc;
-    ast_wl_t *head = (ast_wl_t *)(ast->inn->ptr & 0xffffffffffffff);
-    if (head == NULL) return OK;
-    err_t err = cg_eval(cg, ally, &head);
-    if (err != OK) return err;
-    *out = bump_malloc(ally, sizeof(ast_wl_t));
-    **out = ast_wl_create(ally, ast->loc, type, ast->inn->metadata, head);
-    return OK;
+    }
 }

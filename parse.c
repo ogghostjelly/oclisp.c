@@ -18,7 +18,7 @@ typedef struct ParseOptions {
 } parse_opt_t;
 
 typedef struct ParseListOptions {
-    type_t tag;
+    ast_type_t tag;
     token_type_t close_tok;
     err_t eof_err;
 } parse_ls_opt_t;
@@ -46,7 +46,7 @@ err_t parse_ast(parse_opt_t o, tok_t tok)
     switch ((token_type_t)(tok.ptr >> 56)) {
     case TK_LParen: {
         parse_ls_opt_t ls = {
-            T_LIST,
+            AST_LIST,
             TK_RParen,
             ERR_UNCLOSED_PAREN,
         };
@@ -54,7 +54,7 @@ err_t parse_ast(parse_opt_t o, tok_t tok)
     }
     case TK_LBrack: {
         parse_ls_opt_t ls = {
-            T_LIST,
+            AST_LIST,
             TK_RBrack,
             ERR_UNCLOSED_BRACK,
         };
@@ -62,7 +62,7 @@ err_t parse_ast(parse_opt_t o, tok_t tok)
     }
     case TK_LCurly: {
         parse_ls_opt_t ls = {
-            T_COMPOUND,
+            AST_COMPOUND,
             TK_RCurly,
             ERR_UNCLOSED_CURLY,
         };
@@ -98,7 +98,7 @@ err_t parse_ast(parse_opt_t o, tok_t tok)
         *out++ = '\0';
         assert(strlen(ptr) == len);
 
-        *o.ret = ast_wl_create(o.ally, o.loc, T_STRING, len, ptr);
+        *o.ret = ast_wl_create(o.ally, o.loc, AST_STRING, len, ptr);
         return OK;
     }
     case TK_Symbol: {
@@ -108,10 +108,23 @@ err_t parse_ast(parse_opt_t o, tok_t tok)
         *o.ret = (ast_wl_t){v, o.loc};
         return OK;
     }
-    case TK_Number:
-        *o.ret = ast_wl_create(o.ally, o.loc, T_NUMBER, tok.metadata,
-                               (void *)(tok.ptr & 0xffffffffffffff));
+    case TK_Number: {
+        ast_numtype_t tag;
+        switch ((ast_numtype_t)(tok.ptr & 0xffffffffffffff)) {
+        case AST_NT_UINT:
+            tag = AST_NT_UINT;
+            break;
+        case AST_NT_SINT:
+            tag = AST_NT_SINT;
+            break;
+        case AST_NT_REAL:
+            tag = AST_NT_REAL;
+            break;
+        }
+        *o.ret = ast_wl_create(o.ally, o.loc, AST_NUMBER, tok.metadata,
+                               (void *)tag);
         return OK;
+    }
     case TK_RParen:
         return ERR_UNOPENED_PAREN;
     case TK_RBrack:
@@ -145,7 +158,7 @@ err_t parse_list(parse_opt_t o, parse_ls_opt_t ls)
         if (err != OK) return err;
 
         ast_wl_t *this = bump_malloc(o.ally, sizeof(ast_wl_t));
-        *this = ast_wl_create(o.ally, loc, T_LIST_NODE, (uintptr_t)ast, NULL);
+        *this = ast_wl_create(o.ally, loc, AST_LIST_NODE, (uintptr_t)ast, NULL);
 
         // set next node of previous node to this.
         if (prev != NULL) prev->inn->ptr |= (uintptr_t)this;
@@ -168,12 +181,12 @@ err_t parse_shorthand(parse_opt_t o, char const *name)
     if (err != OK) return err;
 
     ast_wl_t *sym = bump_malloc(o.ally, sizeof(ast_wl_t));
-    *sym = ast_wl_create(o.ally, o.loc, T_SYMBOL, strlen(name), (char *)name);
+    *sym = ast_wl_create(o.ally, o.loc, AST_SYMBOL, strlen(name), (char *)name);
 
     ast_wl_t *fst = bump_malloc(o.ally, sizeof(ast_wl_t));
     ast_wl_t *snd = bump_malloc(o.ally, sizeof(ast_wl_t));
-    *snd = ast_wl_create(o.ally, ast->loc, T_LIST_NODE, (uintptr_t)ast, NULL);
-    *fst = ast_wl_create(o.ally, o.loc, T_LIST_NODE, (uintptr_t)sym, snd);
-    *o.ret = ast_wl_create(o.ally, o.loc, T_LIST, 2, fst);
+    *snd = ast_wl_create(o.ally, ast->loc, AST_LIST_NODE, (uintptr_t)ast, NULL);
+    *fst = ast_wl_create(o.ally, o.loc, AST_LIST_NODE, (uintptr_t)sym, snd);
+    *o.ret = ast_wl_create(o.ally, o.loc, AST_LIST, 2, fst);
     return OK;
 }

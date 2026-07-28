@@ -14,9 +14,10 @@
 #define H_HELPER_IMPL
 #include "helper.h"
 
-// What do I do? Write helper functions for type-checking then type-check
-// parameters in cg_add and printf the result in parenthesis. *out will be
-// the type of the output.
+// What do I do? Fix codegen or delete all of it and start from scratch. The cg
+// generates the types and shit. Also params should be CAst nodes. Do not change
+// the structure again for the love of god (I'm so sorry I changed it again,
+// forgive me). Then write rand once it's all in place.
 
 // TODO: implement C code-gen in cg_eval
 // Here is how this is going to work.
@@ -28,11 +29,15 @@
 // * IR C phase, executes the comptime code and outputs the runtime code.
 // * C phase, finally runtime C code that executes on the machine.
 //
+// C code is first serialized into a "C AST" before being serialized into UTF-8
+// encoded text. The alternative is that the generators generate the C code
+// directly which would probably create a lot of syntax bugs.
+//
 // Example:
 // fn cg_add(a, b) {
-//     typecheck::<number>(a, b);
-//     // returns an rvalue, can also return a binding like `varname`
-//     return f"({a}+{b})";
+//     type = typecheck::<number>(a, b);
+//     // prints an rvalue, can also print a binding like `varname`
+//     return CAdd(type, a, b);
 // }
 //
 // fn cg_eval(expr) {
@@ -41,7 +46,7 @@
 //     if comptime {
 //         printf("{cg_add(a, b)}")
 //     } else {
-//         printf("printf("{cg_add(a, b)}")")
+//         printf("printf(\"{cg_add(a, b)}\")")
 //     }
 // }
 //
@@ -55,22 +60,16 @@
 // - Macros can be implemented later on. But for now do (comptime ...) and
 //   (runtime ...) keywords. Because macros are a subset of comptime/runtime.
 //
-// More notes: In the first phase (lisp->C) you DON'T need another phase for
-// lisp->AST C->C. It seems like you would because type-checked AST no temporary
-// strings but you have all the information you need before any extra passes.
-// (Don't do any extra type-checking passes, lisp->C->C is all you need.).
-// Extra type-checking passes are only neccessary for type inference which we
-// don't do.
-//
 // More example:
 // Input: (define (x i32) (+ 1 (+ 1 1)))
 //
-// // In reality this function will just print to stdout,
-// // instead of creating intermediate strings.
 // cg_define(name, params) string {
 //     (name, type) = name.typecheck::<(symbol, type)>();
 //     value = params.one();
-//     return f"{type} {name} = {value.eval()}";
+//     // add assignment to nearest block
+//     block.add(CAssign(type, name, value))
+//     // assignment does not return anything
+//     return CVoid;
 // }
 //
 // Output: int32_t x = 1+(1+1);
@@ -78,23 +77,10 @@
 void pprint(ast_wol_t *ast);
 void printerr(err_t err, loc_t loc);
 
-err_t add(cg_t *cg, bump_t *ally, ast_wol_t *out, ast_wol_t params)
+err_t cg_rand(cg_t *cg, bump_t *ally, ast_wol_t *out, ast_wol_t params)
 {
-    ast_wl_t *head = (void *)(params.ptr & 0xffffffffffffff);
-    if (head == NULL) return ERR_ARITY_MISMATCH;
-
-    ast_wl_t *fst = (void *)head->inn->metadata;
-    // type-check fst list node
-
-    ast_wl_t *ptr = (void *)(head->inn->ptr & 0xffffffffffffff);
-    for (; ptr != NULL; ptr = (void *)(ptr->inn->ptr & 0xffffffffffffff)) {
-        // type-check the rest of the nodes
-    }
-
-    // then add them together, like (+ a b c) -> "a+b+c"
-    // also you need to cast them and ensure no weird C implicit-ness
-    // also you can coerce integers according to some rules, see numtype_t
-
+    void *head = (void *)(params.ptr & 0xffffffffffffff);
+    if (head != NULL) return ERR_ARITY_MISMATCH;
     assert(0 && "TODO");
 }
 
@@ -120,10 +106,10 @@ int main()
 
     symtbl_t symtbl = symtbl_create(8, rand());
     cg_t cg = cg_create(&symtbl, &intern);
+
+    symtbl_insert_fn(&ally, &symtbl, "rand", cg_rand);
+
     ast_wl_t *out = &ast;
-
-    symtbl_insert_fn(&ally, &symtbl, "+", add);
-
     err = cg_eval(&cg, &ally, &out);
     if (err != OK) {
         printerr(err, cg.loc);
@@ -184,7 +170,7 @@ void printerr(err_t err, loc_t loc)
         printf("number too big");
         goto end;
     case ERR_ARITY_MISMATCH:
-        printf("number too big");
+        printf("arity mismatch");
         goto end;
     }
     assert(0 && "unknown error (ICE)");
@@ -194,65 +180,48 @@ end:
 
 void pprint(ast_wol_t *ast)
 {
-    switch ((type_t)(ast->ptr >> 56)) {
-    case T_NUMBER: {
-        numtype_t numtype = (numtype_t)(ast->ptr & 0xffffffffffffff);
-        switch (numtype) {
-        case T_U8:
-        case T_U16:
-        case T_U32:
-        case T_U64:
-        case T_UNKNOWN_UINT:
+    switch ((ast_type_t)(ast->ptr >> 56)) {
+    case AST_NUMBER: {
+        switch ((ast_numtype_t)(ast->ptr & 0xffffffffffffff)) {
+        case AST_NT_UINT:
             printf("%lu", ast->metadata);
             break;
-        case T_I8:
-        case T_I16:
-        case T_I32:
-        case T_I64:
-        case T_UNKNOWN_SINT:
+        case AST_NT_SINT:
             printf("%li", ast->metadata);
             break;
-        case T_FLOAT: {
-            float v;
-            memcpy(&v, &ast->metadata, sizeof(float));
-            printf("%f", v);
-            break;
-        }
-        case T_UNKNOWN_REAL:
-        case T_DOUBLE: {
+        case AST_NT_REAL: {
             double v;
             memcpy(&v, &ast->metadata, sizeof(double));
             printf("%lf", v);
             break;
         }
         }
-        break;
     }
-    case T_SYMBOL: {
+    case AST_SYMBOL: {
         char *str = (char *)(ast->ptr & 0xffffffffffffff);
         printf("%s", str);
         break;
     }
-    case T_STRING: {
+    case AST_STRING: {
         char *str = (char *)(ast->ptr & 0xffffffffffffff);
         printf("\"%s\"", str);
         break;
     }
-    case T_LIST: {
+    case AST_LIST: {
         printf("(");
         ast_wl_t *ptr = (void *)(ast->ptr & 0xffffffffffffff);
         if (ptr != NULL) pprint(ptr->inn);
         printf(")");
         break;
     }
-    case T_COMPOUND: {
+    case AST_COMPOUND: {
         printf("{");
         ast_wl_t *ptr = (void *)(ast->ptr & 0xffffffffffffff);
         if (ptr != NULL) pprint(ptr->inn);
         printf("}");
         break;
     }
-    case T_LIST_NODE: {
+    case AST_LIST_NODE: {
         ast_wl_t head = (ast_wl_t){ast, {0, 0}};
         ast_wl_t *ptr = &head;
         for (; ptr != NULL; ptr = (void *)(ptr->inn->ptr & 0xffffffffffffff)) {
@@ -262,7 +231,7 @@ void pprint(ast_wol_t *ast)
         }
         break;
     }
-    case T_FN: {
+    case AST_FN: {
         printf("<fn>");
         break;
     }

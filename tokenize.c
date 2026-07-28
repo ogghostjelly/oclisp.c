@@ -230,20 +230,20 @@ err_t tk_next(tokenizer_t *t, tok_t *out)
         }
 
         uint64_t numdata;
-        numtype_t numtype;
+        ast_numtype_t numtype;
 
         if (is_double) {
-            numtype = T_UNKNOWN_REAL;
+            numtype = AST_NT_REAL;
             double v = (double)whole + decimal;
             v = pos ? v : -v;
             memcpy(&numdata, &v, sizeof v);
         } else if (has_sign) {
-            numtype = T_UNKNOWN_SINT;
+            numtype = AST_NT_SINT;
             if (whole > INT64_MAX) return ERR_NUM_TOO_BIG;
             numdata = pos ? whole : -(int64_t)whole;
         } else {
             assert(pos);
-            numtype = T_UNKNOWN_UINT;
+            numtype = AST_NT_UINT;
             numdata = whole;
         }
 

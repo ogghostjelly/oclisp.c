@@ -19,10 +19,10 @@ void symtbl_insert_fn(bump_t *ally,
                       const char *key,
                       userfn_t fn);
 
-ast_wol_t ast_wol_create(type_t tag, uint64_t md, void *ptr);
+ast_wol_t ast_wol_create(ast_type_t tag, uint64_t md, void *ptr);
 
 ast_wl_t
-ast_wl_create(bump_t *ally, loc_t loc, type_t tag, uint64_t md, void *ptr);
+ast_wl_create(bump_t *ally, loc_t loc, ast_type_t tag, uint64_t md, void *ptr);
 
 ast_wl_t *
 ast_wl_create_sym(bump_t *ally, intern_t *intern, loc_t loc, const char *key);
@@ -34,11 +34,11 @@ void ast_list_cons(bump_t *ally, ast_wl_t *value, ast_wol_t *list);
 void symtbl_insert_fn(bump_t *ally, symtbl_t *tbl, const char *key, userfn_t fn)
 {
     ast_wol_t *value = bump_malloc(ally, sizeof(ast_wol_t));
-    *value = ast_wol_create(T_FN, 0, fn);
+    *value = ast_wol_create(AST_FN, 0, fn);
     symtbl_insert(tbl, key, strlen(key), value);
 }
 
-ast_wol_t ast_wol_create(type_t tag, uint64_t md, void *ptr)
+ast_wol_t ast_wol_create(ast_type_t tag, uint64_t md, void *ptr)
 {
     return (ast_wol_t){
         (uintptr_t)ptr & ~(0xfful << 56) | ((uintptr_t)tag << 56),
@@ -47,7 +47,7 @@ ast_wol_t ast_wol_create(type_t tag, uint64_t md, void *ptr)
 }
 
 ast_wl_t
-ast_wl_create(bump_t *ally, loc_t loc, type_t tag, uint64_t md, void *ptr)
+ast_wl_create(bump_t *ally, loc_t loc, ast_type_t tag, uint64_t md, void *ptr)
 {
     ast_wol_t *ast = (ast_wol_t *)bump_malloc(ally, sizeof(ast_wol_t));
     *ast = ast_wol_create(tag, md, ptr);
@@ -66,12 +66,12 @@ ast_wl_create_sym(bump_t *ally, intern_t *intern, loc_t loc, const char *key)
 
 void ast_list_cons(bump_t *ally, ast_wl_t *value, ast_wol_t *list)
 {
-    assert((type_t)(list->ptr >> 56) == T_LIST);
+    assert((ast_type_t)(list->ptr >> 56) == AST_LIST);
     ast_wl_t *old_head = (ast_wl_t *)(list->ptr & 0xffffffffffffff);
     ast_wl_t *new_head = (ast_wl_t *)bump_malloc(ally, sizeof(ast_wl_t));
-    *new_head = ast_wl_create(ally, old_head->loc, T_LIST_NODE,
+    *new_head = ast_wl_create(ally, old_head->loc, AST_LIST_NODE,
                               (uintptr_t)value, old_head);
-    *list = ast_wol_create(T_LIST, list->metadata + 1, new_head);
+    *list = ast_wol_create(AST_LIST, list->metadata + 1, new_head);
 }
 
 #endif

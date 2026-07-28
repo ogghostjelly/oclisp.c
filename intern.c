@@ -31,7 +31,7 @@ intern_insert(intern_t *intern, bump_t *ally, const char *key, size_t len)
         memcpy(k, key, len);
         k[len] = '\0';
         ast_wol_t *v = bump_malloc(ally, sizeof(ast_wol_t));
-        *v = ast_wol_create(T_SYMBOL, len, k);
+        *v = ast_wol_create(AST_SYMBOL, len, k);
         intern->value = v;
     }
 
