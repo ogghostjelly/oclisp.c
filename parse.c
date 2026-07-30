@@ -18,7 +18,7 @@ typedef struct ParseOptions {
 } parse_opt_t;
 
 typedef struct ParseListOptions {
-    ast_type_t tag;
+    ast_tag_t tag;
     token_type_t close_tok;
     err_t eof_err;
 } parse_ls_opt_t;

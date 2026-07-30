@@ -9,20 +9,19 @@
 
 // *out is uninitialized
 // params is a T_LIST
-typedef err_t (*userfn_t)(cg_t *cg,
-                          bump_t *ally,
-                          ast_wol_t *out,
-                          ast_wol_t params);
+typedef err_t (*userfn_t)(cg_t *cg, bump_t *ally, ast_c_t *out, ast_c_t params);
 
 void symtbl_insert_fn(bump_t *ally,
                       symtbl_t *tbl,
                       const char *key,
                       userfn_t fn);
 
-ast_wol_t ast_wol_create(ast_type_t tag, uint64_t md, void *ptr);
+ast_wol_t ast_wol_create(ast_tag_t tag, uint64_t md, void *ptr);
 
 ast_wl_t
-ast_wl_create(bump_t *ally, loc_t loc, ast_type_t tag, uint64_t md, void *ptr);
+ast_wl_create(bump_t *ally, loc_t loc, ast_tag_t tag, uint64_t md, void *ptr);
+
+ast_c_t ast_c_create(type_t type, uint64_t md, void *ptr);
 
 ast_wl_t *
 ast_wl_create_sym(bump_t *ally, intern_t *intern, loc_t loc, const char *key);
@@ -38,7 +37,7 @@ void symtbl_insert_fn(bump_t *ally, symtbl_t *tbl, const char *key, userfn_t fn)
     symtbl_insert(tbl, key, strlen(key), value);
 }
 
-ast_wol_t ast_wol_create(ast_type_t tag, uint64_t md, void *ptr)
+ast_wol_t ast_wol_create(ast_tag_t tag, uint64_t md, void *ptr)
 {
     return (ast_wol_t){
         (uintptr_t)ptr & ~(0xfful << 56) | ((uintptr_t)tag << 56),
@@ -47,11 +46,20 @@ ast_wol_t ast_wol_create(ast_type_t tag, uint64_t md, void *ptr)
 }
 
 ast_wl_t
-ast_wl_create(bump_t *ally, loc_t loc, ast_type_t tag, uint64_t md, void *ptr)
+ast_wl_create(bump_t *ally, loc_t loc, ast_tag_t tag, uint64_t md, void *ptr)
 {
     ast_wol_t *ast = (ast_wol_t *)bump_malloc(ally, sizeof(ast_wol_t));
     *ast = ast_wol_create(tag, md, ptr);
     return (ast_wl_t){ast, loc};
+}
+
+ast_c_t ast_c_create(type_t type, uint64_t md, void *ptr)
+{
+    return (ast_c_t){
+        type,
+        (uintptr_t)ptr,
+        md,
+    };
 }
 
 ast_wl_t *
@@ -66,7 +74,7 @@ ast_wl_create_sym(bump_t *ally, intern_t *intern, loc_t loc, const char *key)
 
 void ast_list_cons(bump_t *ally, ast_wl_t *value, ast_wol_t *list)
 {
-    assert((ast_type_t)(list->ptr >> 56) == AST_LIST);
+    assert((ast_tag_t)(list->ptr >> 56) == AST_LIST);
     ast_wl_t *old_head = (ast_wl_t *)(list->ptr & 0xffffffffffffff);
     ast_wl_t *new_head = (ast_wl_t *)bump_malloc(ally, sizeof(ast_wl_t));
     *new_head = ast_wl_create(ally, old_head->loc, AST_LIST_NODE,

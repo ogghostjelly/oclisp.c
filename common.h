@@ -32,7 +32,6 @@ typedef struct Location {
     uint32_t col;
 } loc_t;
 
-// The type of an ast node.
 typedef enum AstType {
     AST_NUMBER,
     AST_SYMBOL,
@@ -41,7 +40,7 @@ typedef enum AstType {
     AST_LIST,
     AST_COMPOUND,
     AST_FN,
-} ast_type_t;
+} ast_tag_t;
 
 // Numbers can silently coerce to any other type that fits its value.
 // Silent coercion will never be lossy, truncate, overflow, or error.
@@ -64,7 +63,8 @@ typedef enum NumberType {
     AST_NT_REAL,
 } ast_numtype_t;
 
-/*typedef enum Type {
+typedef enum Type {
+    T_STRING,
     T_UINT,
     T_SINT,
     T_REAL,
@@ -78,7 +78,7 @@ typedef enum NumberType {
     T_U64,
     T_FLOAT,
     T_DOUBLE,
-} type_t;*/
+} type_t;
 
 // An ast node is 16 bytes, it contains two fields, `ptr` and `metadata`.
 // The highest byte (MSB) of the ptr field is called
@@ -148,5 +148,13 @@ typedef struct AstWithLocation {
     ast_wol_t *inn;
     loc_t loc;
 } ast_wl_t;
+
+typedef struct AstC {
+    // The resolved type of the AST node.
+    // e.g (+ (i32 1) 2) would resolve to i32
+    uintptr_t type;
+    uintptr_t ptr;
+    uint64_t metadata;
+} ast_c_t;
 
 #endif // H_COMMON

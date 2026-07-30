@@ -77,11 +77,11 @@
 void pprint(ast_wol_t *ast);
 void printerr(err_t err, loc_t loc);
 
-err_t cg_rand(cg_t *cg, bump_t *ally, ast_wol_t *out, ast_wol_t params)
+err_t cg_rand(cg_t *cg, bump_t *ally, ast_c_t *out, ast_c_t params)
 {
     void *head = (void *)(params.ptr & 0xffffffffffffff);
     if (head != NULL) return ERR_ARITY_MISMATCH;
-    assert(0 && "TODO");
+    assert(0 && "TODO (generates a function call to rand)");
 }
 
 int main()
@@ -109,15 +109,15 @@ int main()
 
     symtbl_insert_fn(&ally, &symtbl, "rand", cg_rand);
 
-    ast_wl_t *out = &ast;
-    err = cg_eval(&cg, &ally, &out);
+    ast_c_t out;
+    err = cg_eval(&cg, &ally, &out, &ast);
     if (err != OK) {
         printerr(err, cg.loc);
         goto cleanup_eval;
     }
 
-    pprint(out->inn);
-    printf("\n");
+    // pprint(out->inn);
+    printf("<no printer for C AST yet>\n");
 
 cleanup_eval:
     symtbl_free(&symtbl);
@@ -180,7 +180,7 @@ end:
 
 void pprint(ast_wol_t *ast)
 {
-    switch ((ast_type_t)(ast->ptr >> 56)) {
+    switch ((ast_tag_t)(ast->ptr >> 56)) {
     case AST_NUMBER: {
         switch ((ast_numtype_t)(ast->ptr & 0xffffffffffffff)) {
         case AST_NT_UINT:
@@ -196,6 +196,7 @@ void pprint(ast_wol_t *ast)
             break;
         }
         }
+        break;
     }
     case AST_SYMBOL: {
         char *str = (char *)(ast->ptr & 0xffffffffffffff);
@@ -226,6 +227,7 @@ void pprint(ast_wol_t *ast)
         ast_wl_t *ptr = &head;
         for (; ptr != NULL; ptr = (void *)(ptr->inn->ptr & 0xffffffffffffff)) {
             ast_wl_t *ast = (void *)ptr->inn->metadata;
+
             pprint(ast->inn);
             printf(" ");
         }
