@@ -77,13 +77,6 @@
 void pprint(ast_wol_t *ast);
 void printerr(err_t err, loc_t loc);
 
-err_t cg_rand(cg_t *cg, bump_t *ally, ast_c_t *out, ast_c_t params)
-{
-    void *head = (void *)(params.ptr & 0xffffffffffffff);
-    if (head != NULL) return ERR_ARITY_MISMATCH;
-    assert(0 && "TODO (generates a function call to rand)");
-}
-
 int main()
 {
     char inp[128];
@@ -106,8 +99,6 @@ int main()
 
     symtbl_t symtbl = symtbl_create(8, rand());
     cg_t cg = cg_create(&symtbl, &intern);
-
-    symtbl_insert_fn(&ally, &symtbl, "rand", cg_rand);
 
     ast_c_t out;
     err = cg_eval(&cg, &ally, &out, &ast);

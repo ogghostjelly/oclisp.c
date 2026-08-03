@@ -32,8 +32,8 @@ void ast_list_cons(bump_t *ally, ast_wl_t *value, ast_wol_t *list);
 
 void symtbl_insert_fn(bump_t *ally, symtbl_t *tbl, const char *key, userfn_t fn)
 {
-    ast_wol_t *value = bump_malloc(ally, sizeof(ast_wol_t));
-    *value = ast_wol_create(AST_FN, 0, fn);
+    ast_c_t *value = bump_malloc(ally, sizeof(ast_c_t));
+    *value = (ast_c_t){T_BUILTIN_FN, (uintptr_t)(void *)fn, 0};
     symtbl_insert(tbl, key, strlen(key), value);
 }
 

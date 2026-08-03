@@ -78,6 +78,12 @@ typedef enum Type {
     T_U64,
     T_FLOAT,
     T_DOUBLE,
+    // traverse the list to figure out the types it contains.
+    T_LIST_NODE,
+    // contains a T_LIST_NODE.
+    T_COMPOUND,
+    // unaddressable built-in function like '+'
+    T_BUILTIN_FN,
 } type_t;
 
 // An ast node is 16 bytes, it contains two fields, `ptr` and `metadata`.

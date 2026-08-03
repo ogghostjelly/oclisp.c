@@ -31,15 +31,28 @@ err_t cg_eval(cg_t *cg, bump_t *ally, ast_c_t *out, ast_wl_t *ast)
         return OK;
     case AST_FN:
         assert(0 && "TODO");
-    case AST_NUMBER:
-        *out = (ast_c_t){0, ast->inn->ptr, ast->inn->metadata};
+    case AST_NUMBER: {
+        type_t type;
+        switch ((ast_numtype_t)(ast->inn->ptr & 0xffffffffffffff)) {
+        case AST_NT_UINT:
+            type = T_UINT;
+            break;
+        case AST_NT_SINT:
+            type = T_SINT;
+            break;
+        case AST_NT_REAL:
+            type = T_REAL;
+            break;
+        }
+        *out = (ast_c_t){type, ast->inn->ptr, ast->inn->metadata};
         return OK;
+    }
     case AST_SYMBOL: {
         char *ptr = (char *)(ast->inn->ptr & 0xffffffffffffff);
         size_t len = ast->inn->metadata;
-        ast_wol_t *val = symtbl_get(cg->sym, ptr, len);
+        ast_c_t *val = symtbl_get(cg->sym, ptr, len);
         if (val == NULL) return ERR_SYMBOL_NOT_FOUND;
-        *out = (ast_c_t){0, val->ptr, val->metadata};
+        *out = *val;
         return OK;
     }
     case AST_LIST_NODE: {
@@ -64,7 +77,7 @@ err_t cg_eval(cg_t *cg, bump_t *ally, ast_c_t *out, ast_wl_t *ast)
         if (next_wl != NULL) *n_ptr = next_c;
 
         *out = (ast_c_t){
-            0,
+            T_LIST_NODE,
             ((uintptr_t)AST_LIST_NODE << 56) | (uintptr_t)n_ptr,
             (uintptr_t)v_ptr,
         };
@@ -82,14 +95,21 @@ err_t cg_eval(cg_t *cg, bump_t *ally, ast_c_t *out, ast_wl_t *ast)
         err_t err = cg_eval(cg, ally, &fst_c, fst_wl);
         if (err != OK) return err;
 
-        if ((ast_tag_t)(fst_c.ptr >> 56) != AST_FN) {
+        if ((type_t)fst_c.type != T_BUILTIN_FN) {
             return ERR_NOT_APPLICABLE;
         }
 
+        ast_c_t rest_c;
+        err = cg_eval(cg, ally, &rest_c, rest_wl);
+        if (err != OK) return err;
+
+        //*out = FunctionCallAst(name, params);
+        assert(0 && "TODO");
+
+        // TODO:  type-check
+        /*userfn_t fn = (void *)(fst_c.ptr & 0xffffffffffffff);
+
         uint8_t flags = (fst_c.metadata >> 56);
-
-        userfn_t fn = (void *)(fst_c.ptr & 0xffffffffffffff);
-
         bool is_macro = flags & 0b1;
         ast_c_t *rest_head = NULL;
         if (!is_macro && rest_wl != NULL) {
@@ -109,7 +129,7 @@ err_t cg_eval(cg_t *cg, bump_t *ally, ast_c_t *out, ast_wl_t *ast)
         err = fn(cg, ally, ret, params);
         if (err != OK) return err;
 
-        *out = *ret;
+        *out = *ret;*/
         return OK;
     }
     case AST_COMPOUND: {
@@ -122,7 +142,7 @@ err_t cg_eval(cg_t *cg, bump_t *ally, ast_c_t *out, ast_wl_t *ast)
         ast_c_t *h_ptr = bump_malloc(ally, sizeof(ast_c_t));
         *h_ptr = head_c;
         *out = (ast_c_t){
-            0,
+            T_COMPOUND,
             ((uintptr_t)AST_COMPOUND << 56) | (uintptr_t)h_ptr,
             ast->inn->metadata,
         };
