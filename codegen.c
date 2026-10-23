@@ -2,17 +2,15 @@
 #include "bump.h"
 #include "common.h"
 #include "helper.h"
-#include "symbol_table.h"
 #include <assert.h>
 #include <stdbool.h>
 #include <stdio.h>
 
-cg_t cg_create(symtbl_t *symtbl, intern_t *intern)
+cg_t cg_create(intern_t *intern)
 {
     return (cg_t){
         false,
         {0, 0},
-        symtbl,
         intern,
     };
 }
@@ -29,8 +27,6 @@ err_t cg_eval(cg_t *cg, bump_t *ally, ast_c_t *out, ast_wl_t *ast)
         *out
             = ast_c_create(T_STRING, ast->inn->metadata, (void *)ast->inn->ptr);
         return OK;
-    case AST_FN:
-        assert(0 && "TODO");
     case AST_NUMBER: {
         type_t type;
         switch ((ast_numtype_t)(ast->inn->ptr & 0xffffffffffffff)) {
@@ -47,14 +43,10 @@ err_t cg_eval(cg_t *cg, bump_t *ally, ast_c_t *out, ast_wl_t *ast)
         *out = (ast_c_t){type, ast->inn->ptr, ast->inn->metadata};
         return OK;
     }
-    case AST_SYMBOL: {
-        char *ptr = (char *)(ast->inn->ptr & 0xffffffffffffff);
-        size_t len = ast->inn->metadata;
-        ast_c_t *val = symtbl_get(cg->sym, ptr, len);
-        if (val == NULL) return ERR_SYMBOL_NOT_FOUND;
-        *out = *val;
+    case AST_SYMBOL:
+        // TODO: store pointed to type.
+        *out = (ast_c_t){T_BINDING, ast->inn->ptr, ast->inn->metadata};
         return OK;
-    }
     case AST_LIST_NODE: {
         ast_wl_t *next_wl = (ast_wl_t *)(ast->inn->ptr & 0xffffffffffffff);
         ast_wl_t *value_wl = (ast_wl_t *)ast->inn->metadata;
@@ -95,7 +87,8 @@ err_t cg_eval(cg_t *cg, bump_t *ally, ast_c_t *out, ast_wl_t *ast)
         err_t err = cg_eval(cg, ally, &fst_c, fst_wl);
         if (err != OK) return err;
 
-        if ((type_t)fst_c.type != T_BUILTIN_FN) {
+        // TODO: check pointed-to type
+        if ((type_t)fst_c.type != T_BINDING) {
             return ERR_NOT_APPLICABLE;
         }
 
@@ -103,6 +96,7 @@ err_t cg_eval(cg_t *cg, bump_t *ally, ast_c_t *out, ast_wl_t *ast)
         err = cg_eval(cg, ally, &rest_c, rest_wl);
         if (err != OK) return err;
 
+        // TODO: need to get return type
         //*out = FunctionCallAst(name, params);
         assert(0 && "TODO");
 

@@ -98,7 +98,7 @@ int main()
     printf("\n");
 
     symtbl_t symtbl = symtbl_create(8, rand());
-    cg_t cg = cg_create(&symtbl, &intern);
+    cg_t cg = cg_create(&intern);
 
     ast_c_t out;
     err = cg_eval(&cg, &ally, &out, &ast);
@@ -222,10 +222,6 @@ void pprint(ast_wol_t *ast)
             pprint(ast->inn);
             printf(" ");
         }
-        break;
-    }
-    case AST_FN: {
-        printf("<fn>");
         break;
     }
     }

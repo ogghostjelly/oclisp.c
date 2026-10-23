@@ -39,7 +39,6 @@ typedef enum AstType {
     AST_LIST_NODE,
     AST_LIST,
     AST_COMPOUND,
-    AST_FN,
 } ast_tag_t;
 
 // Numbers can silently coerce to any other type that fits its value.
@@ -82,8 +81,8 @@ typedef enum Type {
     T_LIST_NODE,
     // contains a T_LIST_NODE.
     T_COMPOUND,
-    // unaddressable built-in function like '+'
-    T_BUILTIN_FN,
+    // top bits store the type it points to.
+    T_BINDING,
 } type_t;
 
 // An ast node is 16 bytes, it contains two fields, `ptr` and `metadata`.
