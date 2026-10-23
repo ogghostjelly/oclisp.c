@@ -1,0 +1,9 @@
+IndentWidth: 4
+AllowShortIfStatementsOnASingleLine: true
+AllowShortLoopsOnASingleLine: true
+ColumnLimit: 80
+BinPackParameters: OnePerLine
+BreakBeforeBraces: Linux
+BreakBeforeBinaryOperators: All
+AlignOperands: AlignAfterOperator
+AllowAllParametersOfDeclarationOnNextLine: false
