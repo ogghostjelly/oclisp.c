@@ -2,8 +2,6 @@
 #include <ctype.h>
 #include <string.h>
 #include <assert.h>
-#include <stdio.h>
-#include <sys/mman.h>
 
 /////////////////////////////////////////////
 // Tokenizer
@@ -258,12 +256,12 @@ ast_id ast_pool_add_list(
   ast_pool_t *pool,
   ast_type_t tag,
   uint32_t off,
-  ast_id next,
-  ast_id value)
+  ast_id value,
+  ast_id next)
 {
   ast_data_t data;
-  data.list.next = next;
   data.list.value = value;
+  data.list.next = next;
   return ast_pool_add(pool, (ast_t){tag, off, data});
 }
 
@@ -278,6 +276,12 @@ ast_t ast_pool_get(ast_pool_t *pool, ast_id id) {
   data.list.value = ((ast_id *)pool->list_value.ptr)[extra];
   data.list.next = ((ast_id *)pool->list_next.ptr)[extra];
   return (ast_t){tag, off, data};
+}
+
+ast_id ast_pool_list_append(ast_pool_t *pool, ast_id id, ast_id next) {
+  uint32_t extra = ((uint32_t *)pool->extra.ptr)[id.id];
+  ((ast_id *)pool->list_next.ptr)[extra] = next;
+  return next;
 }
 
 // free the ast pool
@@ -337,16 +341,18 @@ ast_id prs_parse_list(prs_t *prs, err_t *err, tok_t tok, ast_type_t type, err_t 
 
   // list has >2 items, construct normally
 
-  ast_id fst_ls = ast_pool_add_list(prs->pool, type, tok.off, fst, AST_NULL);
-  ast_id snd_ls = ast_pool_add_list(prs->pool, type, tok.off, snd, fst_ls);
-  ast_id thd_ls = ast_pool_add_list(prs->pool, type, tok.off, thd, snd_ls);
+  ast_id thd_ls = ast_pool_add_list(prs->pool, type, tok.off, thd, AST_NULL);
+  ast_id snd_ls = ast_pool_add_list(prs->pool, type, tok.off, snd, thd_ls);
+  ast_id fst_ls = ast_pool_add_list(prs->pool, type, tok.off, fst, snd_ls);
 
-  ast_id list = thd_ls;
+  ast_id start = fst_ls;
+  ast_id end = thd_ls;
   while (1) {
     ast_id elem = prs_parse_or_eof(prs, err, eoferr, eof);
-    if (*err == EMPTY) return list;
+    if (*err == EMPTY && (*err = OK, 1)) return start;
     if (*err != OK) return AST_NULL;
-    list = ast_pool_add_list(prs->pool, type, tok.off, elem, list);
+    ast_id new_end = ast_pool_add_list(prs->pool, type, tok.off, elem, AST_NULL);
+    end = ast_pool_list_append(prs->pool, end, new_end);
   }
 }
 
@@ -392,20 +398,35 @@ ast_id prs_parse(prs_t *prs, err_t *err, tok_t tok) {
 // Print
 // 
 
+void ast_print_list(FILE *out, prs_t *prs, bool delim, ast_t ast) {
+  if (delim) printf(" ");
+  if (!(ast.tag & 1)) {
+    ast_print(out, prs, ast.data.list.value);
+    printf(" ");
+    ast_print(out, prs, ast.data.list.next);
+  } else if (ast.data.list.value.id != AST_NULL.id) {
+    ast_print(out, prs, ast.data.list.value);
+    if (ast.data.list.next.id != AST_NULL.id) {
+      ast_t next = ast_pool_get(prs->pool, ast.data.list.next);
+      ast_print_list(out, prs, true, next);
+    }
+  }
+}
+
 void ast_print(FILE *out, prs_t *prs, ast_id id) {
   ast_t ast = ast_pool_get(prs->pool, id);
   switch (ast.tag) {   
   case AST_SHORTCOMPOUND:
-    assert(0 && "TODO");
-    break;
   case AST_COMPOUND:
-    assert(0 && "TODO");
+    printf("{");
+    ast_print_list(out, prs, false, ast);
+    printf("}");
     break;
   case AST_SHORTLIST:
-    assert(0 && "TODO");
-    break;
   case AST_LIST:
-    assert(0 && "TODO");
+    printf("(");
+    ast_print_list(out, prs, false, ast);
+    printf(")");
     break;
   case AST_STRING: {
     printf("\"");

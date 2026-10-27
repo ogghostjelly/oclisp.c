@@ -112,12 +112,12 @@ typedef enum AstType {
   // note: the order of these fields matter
   // type - 1 is used to convert it into a shortlist
   // type > AST_LIST is used to check if its not a list
-  // type & 1 is used to check if its a shortlist (is even)
+  // !(type & 1) is used to check if its a shortlist (is even)
   AST_SHORTCOMPOUND,
   AST_COMPOUND,
   AST_SHORTLIST,
   AST_LIST,
-  
+
   AST_STRING,
   AST_SYMBOL,
   AST_NUMBER,
@@ -150,7 +150,7 @@ typedef struct Ast {
   ast_data_t data;
 } ast_t;
 
-#define AST_NULL ((ast_id){UINT32_MAX})
+#define AST_NULL ((ast_id){-1})
 
 ast_pool_t ast_pool_new(size_t cap);
 ast_id ast_pool_add(ast_pool_t *pool, ast_t ast);
