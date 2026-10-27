@@ -13,5 +13,12 @@ run-gdb: (build "-g")
 # Build and put binary in ./build/main
 build flags="":
     mkdir -p ./build
-    gcc {{flags}} symbol_table.c codegen.c intern.c parse.c bump.c tokenize.c main.c -o ./build/main
+    gcc {{flags}} oclisp.c main.c -o ./build/main
     chmod +x ./build/main
+
+# Run tests
+test:
+    mkdir -p ./build
+    gcc -g -fsanitize=address -fsanitize=undefined -fsanitize=leak oclisp.c test.c -o ./build/test
+    chmod +x ./build/test
+    ./build/test
