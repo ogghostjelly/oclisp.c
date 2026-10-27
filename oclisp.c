@@ -268,6 +268,7 @@ ast_id ast_pool_add_list(
 // get an ast node from the pool.
 // if the ast node is a list-like see ast_pool_get_list
 ast_t ast_pool_get(ast_pool_t *pool, ast_id id) {
+  assert(id.id != AST_NULL.id && "cannot ast_pool_get on AST_NULL");
   ast_type_t tag = ((ast_type_t *)pool->tag.ptr)[id.id];
   uint32_t off = ((uint32_t *)pool->off.ptr)[id.id];
   uint32_t extra = ((uint32_t *)pool->extra.ptr)[id.id];

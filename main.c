@@ -42,6 +42,7 @@ int main() {
       goto end;
     }
 
+    if (ast.id == AST_NULL.id) continue;
     printf(">");
     ast_print(stdout, &prs, ast);
     printf("\n");
