@@ -398,18 +398,27 @@ ast_id prs_parse(prs_t *prs, err_t *err, tok_t tok) {
 // Print
 // 
 
-void ast_print_list(FILE *out, prs_t *prs, bool delim, ast_t ast) {
-  if (delim) printf(" ");
-  if (!(ast.tag & 1)) {
-    ast_print(out, prs, ast.data.list.value);
-    printf(" ");
-    ast_print(out, prs, ast.data.list.next);
-  } else if (ast.data.list.value.id != AST_NULL.id) {
-    ast_print(out, prs, ast.data.list.value);
-    if (ast.data.list.next.id != AST_NULL.id) {
-      ast_t next = ast_pool_get(prs->pool, ast.data.list.next);
-      ast_print_list(out, prs, true, next);
+void ast_print_list(FILE *out, prs_t *prs, ast_t ast) {
+  bool first = true;
+  while (1) {
+    if (!first) printf(" ");
+    if (first) first = false;
+
+    // is a shortlist?
+    if (!(ast.tag & 1)) {
+      ast_print(out, prs, ast.data.list.value);
+      printf(" ");
+      ast_print(out, prs, ast.data.list.next);
+      return;
     }
+
+    // is empty?
+    if (ast.data.list.value.id == AST_NULL.id) return;
+
+    ast_print(out, prs, ast.data.list.value);
+    // has no next element?
+    if (ast.data.list.next.id == AST_NULL.id) return;
+    ast = ast_pool_get(prs->pool, ast.data.list.next);
   }
 }
 
@@ -419,19 +428,21 @@ void ast_print(FILE *out, prs_t *prs, ast_id id) {
   case AST_SHORTCOMPOUND:
   case AST_COMPOUND:
     printf("{");
-    ast_print_list(out, prs, false, ast);
+    ast_print_list(out, prs, ast);
     printf("}");
     break;
   case AST_SHORTLIST:
   case AST_LIST:
     printf("(");
-    ast_print_list(out, prs, false, ast);
+    ast_print_list(out, prs, ast);
     printf(")");
     break;
   case AST_STRING: {
     printf("\"");
     const char *start = prs->tk->inp + ast.off;
     size_t len = ast.data.extra;
+    // string is already stored escaped
+    // so we dont need to escape special character sequences
     for (int i = 0; i < len; i++) {
       fprintf(out, "%c", start[i]);
     }
@@ -449,6 +460,8 @@ void ast_print(FILE *out, prs_t *prs, ast_id id) {
   case AST_NUMBER: {
     const char *start = prs->tk->inp + ast.off;
     size_t len = ast.data.extra;
+    // number is stored as a string
+    // because its easier than parsing it
     for (int i = 0; i < len; i++) {
       fprintf(out, "%c", start[i]);
     }
