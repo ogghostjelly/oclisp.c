@@ -106,111 +106,6 @@ void arrlist_free(arrlist_t *list) {
   free(list->ptr);
 }
 
-///////////////////////////////////////
-// Paged List
-//
-
-// create a new paged list.
-pgls_t pgls_new() {
-  // give me a 4GB of virtual address space!
-  unsigned char *addr = mmap(NULL, UINT32_MAX, PROT_READ | PROT_WRITE,
-       MAP_PRIVATE | MAP_ANONYMOUS,
-       -1, 0);
-  // pretty please linux give us a huge page.
-  madvise(addr, UINT32_MAX, MADV_HUGEPAGE);
-
-  return (pgls_t){addr, addr, malloc(1)};
-}
-
-// free the paged list.
-void pgls_free(pgls_t *ls) {
-  munmap(ls->base, UINT32_MAX);
-  free(ls->dummy);
-}
-
-// use this to align the pointer of the next allocation.
-// this is not needed if previous element has the same alignment.
-// alignment must be a power of two
-void pgls_align(pgls_t *ls, uint32_t align) {
-  uint64_t align_mask = align-1;
-  assert(!(align & align_mask) && "alignment must be a power of two");
-  ls->next = (void *)(((uint64_t)ls->next + align_mask) & !align_mask);
-}
-
-// alloc an element of size onto the list.
-// you must ensure that the element is suitably aligned
-// with pgls_align
-void *pgls_alloc(pgls_t *ls, void *src, size_t len) {
-  return memcpy(ls->next += len, src, len);
-}
-
-///////////////////////////////////////
-// Paged Linked List
-//
-
-#define LIST_PAGE_SIZE 4096
-#define LIST_CAP_BYTES (LIST_PAGE_SIZE-sizeof(list_hdr_t))
-
-// create a linked list with elements of size memb_size in bytes.
-// call prs_ls_free to free its memory.
-list_t prs_ls_new(size_t memb_size) {
-  assert(memb_size && "size cannot be zero");
-  assert(memb_size <= LIST_CAP_BYTES && "size must be less than the max capacity");
-  return (list_t){memb_size, 0, 0, NULL};
-}
-
-// get the max amount of items a page can store.
-size_t prs_ls_cap(list_t *list) {
-  return LIST_CAP_BYTES / list->memb_size;
-}
-
-// get an item from an index.
-// OOB access is unchecked and UB
-// note: the length of the list is not calculated or stored.
-//       you need to store it somewhere out-of-band
-void *prs_ls_get(list_t *list, uint32_t idx) {
-  size_t cap = prs_ls_cap(list);
-  uint32_t page_idx = idx / cap;
-  uint32_t page_off = idx % cap;
-
-  // get the page the elem is in
-  size_t jumps = list->page_count - page_idx - 1;
-  list_hdr_t *hdr = list->hdr;
-  while (jumps-- > 0) hdr = hdr->next;
-
-  // offset into the page
-  return (void *)hdr->data + page_off * list->memb_size;
-}
-
-// insert an element into the list.
-// it must be of size memb_size when you constructed the list with prs_ls_new(memb_size)
-void prs_ls_insert(list_t *list, void *src) {
-  // is hdr NULl or not enough space?
-  if (list->hdr == NULL || list->page_len == prs_ls_cap(list)) {
-    // cons a new hdr to the beginning of the list
-    list_hdr_t *hdr = malloc(LIST_PAGE_SIZE);
-    hdr->next = list->hdr;
-    list->page_len = 0;
-    list->page_count++;
-    list->hdr = hdr;
-  }
-  // set the last elem to src
-  void *data = (void *)list->hdr->data;
-  void *last = data + list->page_len++ * list->memb_size;
-  memcpy(last, src, list->memb_size);
-}
-
-// free the list
-void prs_ls_free(list_t *list) {
-  // loop through the linked list and free each page
-  list_hdr_t *hdr = list->hdr;
-  while (hdr != NULL) {
-    list_hdr_t *prev = hdr;
-    hdr = hdr->next;
-    free(prev);
-  }
-}
-
 ////////////////////////////////////////
 // String Interner
 // 
@@ -229,32 +124,44 @@ uint32_t fnv1a(const char *data, size_t size) {
 // call intern_free to free its memory.
 intern_t intern_new(size_t cap_p2) {
   assert(cap_p2 && "capacity cannot be zero");
-  intern_bucket_t *buckets = calloc((1<<cap_p2), sizeof(intern_bucket_t));
-  return (intern_t){cap_p2, buckets};
+  uint32_t *ids= malloc((1<<cap_p2) * sizeof(uint32_t));
+  memset(ids, -1, (1<<cap_p2) * sizeof(uint32_t));
+  arrlist_t entries = arrlist_new(1<<cap_p2, sizeof(intern_entry_t));
+  return (intern_t){cap_p2, ids, 0, entries};
 }
 
 // free the string interner.
 void intern_free(intern_t *intern) {
-  free(intern->buckets);
+  free(intern->ids);
+  arrlist_free(&intern->entries);
 }
 
 // does bucket key match?
-bool intern_buck_cmp(intern_bucket_t *bucket, const char *key, size_t len) {
+bool intern_buck_cmp(intern_entry_t *entry, const char *key, size_t len) {
   assert(key && "key cannot be null");
-  assert(bucket->key && "bucket->key cannot be null");
+  assert(entry->key && "entry->key cannot be null");
 
-  if (bucket->len != len) return false;
+  if (entry->len != len) return false;
   for (int i = 0; i < len; i++) {
-    if (bucket->key[i] != key[i]) return false;
+    if (entry->key[i] != key[i]) return false;
   }
 
   return true;
 }
 
-// intern a string and return its unique id.
-uint32_t intern_insert(intern_t *intern, const char *key, size_t len) {
-  // fibonacci hash with 32-bit constant,
-  // a more spread-out alternative to integer modulo.
+// get a string from its id.
+intern_entry_t *intern_get(intern_t *intern, uint32_t id) {
+  return &((intern_entry_t *)intern->entries.ptr)[id];
+}
+
+// insert a string into the set.
+// if eid is not -1 the insert is for rehashing an existing entry and not inserting a new entry.
+// 
+// rehashing only considers a slot valid if it is empty.
+// two rehash calls with the same key will put it in two different slots!
+// the assumption is when you rehash, all keys being inserted are unique so duplicate keys are never checked.
+uint32_t intern_insert_rehash(intern_t *intern, const char *key, size_t len, uint32_t eid) {
+  // fnv1a + 32-bit fibonacci hash
   // 2654435769 = (2**32)/ϕ
   uint32_t hash = fnv1a(key, len) * 2654435769U;
 
@@ -267,25 +174,47 @@ uint32_t intern_insert(intern_t *intern, const char *key, size_t len) {
     // try insert
     for (int i = 0; i < 3; i++) {
       uint32_t idx = (origidx + (i*i)) & ((1<<intern->cap_p2)-1);
-      intern_bucket_t *bucket = &intern->buckets[idx];
-      // empty or matches?
-      if (bucket->key != NULL && !intern_buck_cmp(bucket, key, len)) continue;
-      bucket->key = key;
-      bucket->len = len;
-      return hash;
+      uint32_t *id = &intern->ids[idx];
+
+      // if rehashing, only insert if empty
+      if (eid != -1) {
+        if (*id == -1) {
+          return *id = eid;
+        } else continue;
+      }
+
+      // if empty, insert new
+      if (*id == -1) {
+        *id = intern->entries_len++;
+        intern_entry_t e = (intern_entry_t){key, len};
+        arrlist_insert(&intern->entries, *id, &e);
+        return *id;
+      }
+
+      // if present, return entry
+      intern_entry_t *e = intern_get(intern, *id);
+      if (intern_buck_cmp(e, key, len)) {
+        return *id;
+      }
+
+      // hash collison, try again
     }
 
     // realloc
-    intern_t new_intern = intern_new(intern->cap_p2+1);
-    for (int i = 0; i < (1<<intern->cap_p2); i++) {
-      intern_bucket_t *bucket = &intern->buckets[i];
-      if (bucket->key != NULL) {
-        intern_insert(&new_intern, bucket->key, bucket->len);
-      }
+    free(intern->ids);
+    intern->ids = malloc(1<<intern->cap_p2++ * sizeof(uint32_t));
+    memset(intern->ids, -1, (1<<intern->cap_p2) * sizeof(uint32_t));
+    for (size_t i = 0; i < intern->entries_len; i++) {
+      intern_entry_t *e = intern_get(intern, i);
+      intern_insert_rehash(intern, e->key, e->len, i);
     }
-    intern_free(intern);
-    *intern = new_intern;
   }
+}
+
+// intern a string and return its unique id.
+// key must be alive as long as the hashset.
+uint32_t intern_insert(intern_t *intern, const char *key, size_t len) {
+  return intern_insert_rehash(intern, key, len, -1);
 }
 
 ////////////////////////////////////////
@@ -324,6 +253,7 @@ ast_id ast_pool_add(ast_pool_t *pool, ast_t ast)
   return (ast_id){pool->asts++};
 }
 
+// helper function to add a list-like ast node.
 ast_id ast_pool_add_list(
   ast_pool_t *pool,
   ast_type_t tag,
@@ -488,7 +418,11 @@ void ast_print(FILE *out, prs_t *prs, ast_id id) {
     break;
   }
   case AST_SYMBOL: {
-    assert(0 && "TODO");
+    uint32_t id = ast.data.extra;
+    intern_entry_t *entry = intern_get(prs->intern, id);
+    for (int i = 0; i < entry->len; i++) {
+      fprintf(out, "%c", entry->key[i]);
+    }
     break;
   }
   case AST_NUMBER: {

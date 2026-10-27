@@ -76,85 +76,27 @@ void *arrlist_insert(arrlist_t *list, size_t len, void *src);
 void arrlist_free(arrlist_t *list);
 
 ///////////////////////////////////////
-// Paged List
-// 
-
-// a list that stores its contents inside a
-// giant contiguous fixed-size mmap'ed memory block.
-// because most os' page on-demand we can make a block
-// so big that it'll never run out (4GB), so we don't
-// need to worry about running out of virt addresses.
-// this still costs up to 8MB of page table mappings so use it
-// scarcely and only for big program-wide lists (like large object pools).
-// the benefit is no need for reallocation.
-//
-// how to calculate the 8MB figure.
-// a 4KB page needs one 8-byte (64-bit) page mapping.
-// 4GB/4KB = 1048576 of pages * 8-byte per mapping = ~8MB.
-// we can madvise(MADV_HUGEPAGE)
-// which asks the OS to make 2MB or 4GB pages instead of 4KB.
-// but madvise isnt a smoking gun its only a suggestion to the OS.
-// worst-case is still 8MB.
-typedef struct PagedList {
-  // the address of the block.
-  void *base;
-  // the next free slot.
-  void *next;
-  // dummy pointer, why?
-  // because valgrind isn't smart enough to detect
-  // memleaks on unmmap'ed pages, so we make fake allocs
-  // so it errors if pgls_free is not called.
-  void *dummy;
-} pgls_t;
-
-pgls_t pgls_new();
-void pgls_free(pgls_t *ls);
-void pgls_align(pgls_t *ls, uint32_t align);
-void *pgls_alloc(pgls_t *ls, void *src, size_t len);
-
-///////////////////////////////////////
-// Paged Linked List
-// 
-
-typedef struct ListHeader {
-  struct ListHeader *next;
-  max_align_t data[];
-} list_hdr_t;
-
-typedef struct List {
-  // size of an individual element
-  size_t memb_size;
-  // how many pages in this list
-  uint32_t page_count;
-  // the amount of elements in the current page
-  uint32_t page_len;
-  // a pointer to the current page
-  list_hdr_t *hdr;
-} list_t;
-
-list_t prs_ls_new(size_t memb_size);
-void *prs_ls_get(list_t *list, uint32_t idx);
-void prs_ls_insert(list_t *list, void *src);
-void prs_ls_free(list_t *list);
-
-///////////////////////////////////////
 // String Interner
 //
 
-typedef struct InternBucket {
+typedef struct InternEntry {
   const char *key;
   size_t len;
-} intern_bucket_t;
+} intern_entry_t;
 
-// a string interner using a hashset data-structure
+// a string interner using a hashset data-structure.
+// uses fnv1a + fibonacci hashing
 typedef struct Intern {
-  // the actual capacity is 2**cap_p2 or 1 << cap_p2
-  // this is because integer modulo can be a simple n & (cap_p2-1) instead of a division.
+  // actual capacity is 2**cap_p2 or 1<<cap_p2
+  // modulo can now be n&(cap_p2-1) instead of a division.
   size_t cap_p2;
-  intern_bucket_t *buckets;
+  uint32_t *ids;
+  size_t entries_len;
+  arrlist_t entries;
 } intern_t;
 
 intern_t intern_new(size_t cap_p2);
+intern_entry_t *intern_get(intern_t *intern, uint32_t id);
 uint32_t intern_insert(intern_t *intern, const char *key, size_t len);
 void intern_free(intern_t *intern);
 
@@ -170,6 +112,7 @@ typedef enum AstType {
   // note: the order of these fields matter
   // type - 1 is used to convert it into a shortlist
   // type > AST_LIST is used to check if its not a list
+  // type & 1 is used to check if its a shortlist (is even)
   AST_SHORTCOMPOUND,
   AST_COMPOUND,
   AST_SHORTLIST,

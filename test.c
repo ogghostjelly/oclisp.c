@@ -4,27 +4,6 @@
 #include <string.h>
 #include <unistd.h>
 
-void test_ls() {
-  list_t list = prs_ls_new(sizeof(uint64_t));
-  for (uint64_t i = 0; i < 4096; i++) {
-    prs_ls_insert(&list, &i);
-    assert(*(uint64_t *)prs_ls_get(&list, i) == i);
-  }
-  for (uint64_t i = 0; i < 4096; i++) {
-    assert(*(uint64_t *)prs_ls_get(&list, i) == i);
-  }
-  prs_ls_free(&list);
-}
-
-void test_pgls() {
-  pgls_t list = pgls_new();
-  for (uint64_t i = 0; i < 4096; i++) {
-    uint64_t *ptr = pgls_alloc(&list, &i, sizeof(uint64_t));
-    assert(*ptr == i);
-  }
-  pgls_free(&list);
-}
-
 void test_arrlist() {
   size_t len = 0;
   arrlist_t list = arrlist_new(128, sizeof(uint32_t));
@@ -50,6 +29,11 @@ void test_intern() {
   assert(a == a2);
   assert(b == b2);
   assert(c == c2);
+  assert(!strcmp(intern_get(&intern, hello)->key, "Hello!"));
+  assert(!strcmp(intern_get(&intern, a)->key, "A"));
+  assert(!strcmp(intern_get(&intern, b)->key, "B"));
+  assert(!strcmp(intern_get(&intern, c)->key, "C"));
+  assert(c2 == 3); // the intern list is 4 elements long
   intern_free(&intern);
 }
 
@@ -89,11 +73,7 @@ void test_ast_pool() {
 
 int main() {
   printf("pid = %i\n", getpid());
-  
-  printf("test_ls\n");
-  test_ls();
-  printf("test_pgls\n");
-  test_pgls();
+
   printf("test_arrlist\n");
   test_arrlist();
   printf("test_intern\n");
