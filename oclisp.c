@@ -125,13 +125,62 @@ intern_t intern_new(size_t cap_p2) {
   uint32_t *ids= malloc((1<<cap_p2) * sizeof(uint32_t));
   memset(ids, -1, (1<<cap_p2) * sizeof(uint32_t));
   arrlist_t entries = arrlist_new(1<<cap_p2, sizeof(intern_entry_t));
-  return (intern_t){cap_p2, ids, 0, entries};
+  intern_t intern = (intern_t){cap_p2, ids, 0, entries};
+  // hash reserved keywords
+  for (int i = 0; i < INTERN_RESERVED_COUNT; i++) {
+    const char *k = intern_reserved(i);
+    intern_insert(&intern, k, strlen(k));
+  }
+  return intern;
 }
 
 // free the string interner.
 void intern_free(intern_t *intern) {
   free(intern->ids);
   arrlist_free(&intern->entries);
+}
+
+const char *intern_reserved(intern_kwd_t kwd) {
+  switch (kwd) {
+  case INTERN_ADD:           return "+";
+  case INTERN_ADD_ASSIGN:    return "+=";
+  case INTERN_SUB:           return "-";
+  case INTERN_SUB_ASSIGN:    return "-=";
+  case INTERN_DIV:           return "/";
+  case INTERN_DIV_ASSIGN:    return "/=";
+  case INTERN_MUL:           return "*";
+  case INTERN_MUL_ASSIGN:    return "*=";
+  case INTERN_MOD:           return "%";
+  case INTERN_MOD_ASSIGN:    return "%=";
+  case INTERN_INC:           return "++";
+  case INTERN_DEC:           return "--";
+  case INTERN_BITAND:        return "&";
+  case INTERN_BITAND_ASSIGN: return "&=";
+  case INTERN_BITOR:         return "|";
+  case INTERN_BITOR_ASSIGN:  return "|=";
+  case INTERN_SHL:           return "<<";
+  case INTERN_SHL_ASSIGN:    return "<<=";
+  case INTERN_SHR:           return ">>";
+  case INTERN_SHR_ASSIGN:    return ">>=";
+  case INTERN_XOR:           return "^";
+  case INTERN_XOR_ASSIGN:    return "^=";
+  case INTERN_EQL:           return "=";
+  case INTERN_NEQ:           return "!=";
+  case INTERN_GT:            return ">";
+  case INTERN_GTE:           return ">=";
+  case INTERN_LT:            return "<";
+  case INTERN_LTE:           return "<=";
+  case INTERN_AND:           return "and";
+  case INTERN_OR:            return "or";
+  case INTERN_DEF:           return "define";
+  case INTERN_FN:            return "fn";
+  case INTERN_RESERVED_COUNT: assert(0 && "invalid kwd");
+  }
+}
+
+// get a string from its id.
+intern_entry_t *intern_get(intern_t *intern, uint32_t id) {
+  return &((intern_entry_t *)intern->entries.ptr)[id];
 }
 
 // does bucket key match?
@@ -145,11 +194,6 @@ bool intern_buck_cmp(intern_entry_t *entry, const char *key, size_t len) {
   }
 
   return true;
-}
-
-// get a string from its id.
-intern_entry_t *intern_get(intern_t *intern, uint32_t id) {
-  return &((intern_entry_t *)intern->entries.ptr)[id];
 }
 
 // insert a string into the set.
@@ -391,7 +435,7 @@ ast_id prs_parse(prs_t *prs, err_t *err, tok_t tok) {
     }
     case TK_NUMBER:
       return ast_pool_add(prs->pool, (ast_t){AST_NUMBER, tok.off, tok.len});
-    case TK_COMMENT: return AST_NULL;
+    case TK_COMMENT: assert(0 && "TODO");
   }
 }
 
@@ -405,21 +449,20 @@ void ast_print_list(FILE *out, prs_t *prs, ast_t ast) {
     if (!first) printf(" ");
     if (first) first = false;
 
+    // is empty?
+    if (ast.data.list.value.id == AST_NULL.id) return;
+    ast_print(out, prs, ast.data.list.value);
+
     // is a shortlist?
     if (!(ast.tag & 1)) {
-      ast_print(out, prs, ast.data.list.value);
       printf(" ");
       ast_print(out, prs, ast.data.list.next);
       return;
+    } else {
+      // has no next element?
+      if (ast.data.list.next.id == AST_NULL.id) return;
+      ast = ast_pool_get(prs->pool, ast.data.list.next);
     }
-
-    // is empty?
-    if (ast.data.list.value.id == AST_NULL.id) return;
-
-    ast_print(out, prs, ast.data.list.value);
-    // has no next element?
-    if (ast.data.list.next.id == AST_NULL.id) return;
-    ast = ast_pool_get(prs->pool, ast.data.list.next);
   }
 }
 
@@ -471,3 +514,87 @@ void ast_print(FILE *out, prs_t *prs, ast_id id) {
   }
 }
 
+///////////////////////////////////////
+// Codegen
+//
+
+void cg_emit_list(FILE *out, prs_t *prs, ast_t ast, err_t *err) {
+  while (1) {
+    if (ast.data.list.value.id == AST_NULL.id) break;
+    cg_emit(out, prs, ast.data.list.value, err);
+    if (*err != OK) return;
+    if (!(ast.tag & 1)) {
+      fprintf(out, ",");
+      cg_emit(out, prs, ast.data.list.next, err);
+    if (*err != OK) return;
+      break;
+    } else if (ast.data.list.next.id == AST_NULL.id) {
+      break;
+    }
+    fprintf(out, ",");
+    ast = ast_pool_get(prs->pool, ast.data.list.next);
+  }
+}
+
+void cg_emit_kwd(FILE *out, prs_t *prs, intern_kwd_t kwd, err_t *err, bool isshort, ast_id args) {
+  assert(0 && "TODO");
+}
+
+// Convert an oclisp AST into C code.
+void cg_emit(FILE *out, prs_t *prs, ast_id id, err_t *err) {
+  ast_t ast = ast_pool_get(prs->pool, id);
+  switch (ast.tag) {
+  case AST_SHORTCOMPOUND:
+  case AST_COMPOUND:
+    fprintf(out, "{");
+    cg_emit_list(out, prs, ast, err);
+    if (*err != OK) return;
+    fprintf(out, "}");
+    break;
+  case AST_SHORTLIST:
+  case AST_LIST: {
+    ast_t fst = ast_pool_get(prs->pool, ast.data.list.value);
+    if (fst.tag == AST_SYMBOL && fst.data.extra < INTERN_RESERVED_COUNT) {
+      cg_emit_kwd(out, prs, fst.data.extra, err, !(ast.tag & 1), ast.data.list.next);
+      return;
+    }
+    
+    cg_emit(out, prs, ast.data.list.value, err);
+    if (*err != OK) return;
+    if (!(ast.tag & 1)) {
+      fprintf(out, "(");
+      cg_emit(out, prs, ast.data.list.next, err);
+      if (*err != OK) return;
+      fprintf(out, ")");
+    } else {
+      fprintf(out, "(");
+      if (ast.data.list.next.id != AST_NULL.id) {
+        cg_emit_list(out, prs, ast_pool_get(prs->pool, ast.data.list.next), err);
+        if (*err != OK) return;
+      }
+      fprintf(out, ")");
+    }
+    break;
+  }
+  case AST_SYMBOL: {
+    uint32_t id = ast.data.extra;
+    if (id < INTERN_RESERVED_COUNT) {
+      *err = ERR_INVALID_RESERVED_KWD;
+      return;
+    }
+    intern_entry_t *entry = intern_get(prs->intern, id);
+    for (int i = 0; i < entry->len; i++) {
+      if (isalnum(entry->key[i]) || entry->key[i] == '_') {
+        fprintf(out, "%c", entry->key[i]);
+      } else {
+        fprintf(out, "$%x", entry->key[i]);
+      }
+    }
+    break;
+  }
+  case AST_STRING:
+  case AST_NUMBER:
+    ast_print(out, prs, id);
+    break;
+  }
+}

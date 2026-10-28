@@ -15,6 +15,7 @@ typedef enum Error {
   ERR_UNOPENED_RBRACK,
   ERR_UNOPENED_RCURLY,
   ERR_EXPECTED_SHORTHAND_VALUE,
+  ERR_INVALID_RESERVED_KWD,
 } err_t;
 
 ///////////////////////////////////////////
@@ -95,10 +96,47 @@ typedef struct Intern {
   arrlist_t entries;
 } intern_t;
 
+typedef enum InternReservedKeywords {
+  INTERN_ADD,           // +
+  INTERN_ADD_ASSIGN,    // +=
+  INTERN_SUB,           // -
+  INTERN_SUB_ASSIGN,    // -=
+  INTERN_DIV,           // /
+  INTERN_DIV_ASSIGN,    // /=
+  INTERN_MUL,           // *
+  INTERN_MUL_ASSIGN,    // *=
+  INTERN_MOD,           // %
+  INTERN_MOD_ASSIGN,    // %=
+  INTERN_INC,           // ++
+  INTERN_DEC,           // --
+  INTERN_BITAND,        // &
+  INTERN_BITAND_ASSIGN, // &=
+  INTERN_BITOR,         // |
+  INTERN_BITOR_ASSIGN,  // |=
+  INTERN_SHL,           // <<
+  INTERN_SHL_ASSIGN,    // <<=
+  INTERN_SHR,           // >>
+  INTERN_SHR_ASSIGN,    // >>=
+  INTERN_XOR,           // ^
+  INTERN_XOR_ASSIGN,    // ^=
+  INTERN_EQL,           // =
+  INTERN_NEQ,           // !=
+  INTERN_GT,            // >
+  INTERN_GTE,           // >=
+  INTERN_LT,            // <
+  INTERN_LTE,           // <=
+  INTERN_AND,           // and
+  INTERN_OR,            // or
+  INTERN_DEF,           // define
+  INTERN_FN,            // fn
+  INTERN_RESERVED_COUNT,
+} intern_kwd_t;
+
 intern_t intern_new(size_t cap_p2);
+void intern_free(intern_t *intern);
+const char *intern_reserved(intern_kwd_t kwd);
 intern_entry_t *intern_get(intern_t *intern, uint32_t id);
 uint32_t intern_insert(intern_t *intern, const char *key, size_t len);
-void intern_free(intern_t *intern);
 
 ///////////////////////////////////////
 // AST
@@ -170,4 +208,14 @@ typedef struct Parser {
 prs_t prs_create(tk_t *tk, ast_pool_t *pool, intern_t *intern);
 ast_id prs_parse(prs_t *prs, err_t *err, tok_t tok);
 
+///////////////////////////////////////
+// Print
+//
+
 void ast_print(FILE *out, prs_t *prs, ast_id id);
+
+///////////////////////////////////////
+// Codegen
+//
+
+void cg_emit(FILE *out, prs_t *prs, ast_id id, err_t *err);

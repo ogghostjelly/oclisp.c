@@ -46,6 +46,13 @@ int main() {
     printf(">");
     ast_print(stdout, &prs, ast);
     printf("\n");
+    printf(">");
+    cg_emit(stdout, &prs, ast, &err);
+    if (err != OK) {
+      fprintf(stderr, "cg error: %i\n", err);
+      goto end;
+    }
+    printf("\n");
   }
 
 end:
