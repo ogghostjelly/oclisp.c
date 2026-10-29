@@ -16,6 +16,8 @@ typedef enum Error {
   ERR_UNOPENED_RCURLY,
   ERR_EXPECTED_SHORTHAND_VALUE,
   ERR_INVALID_RESERVED_KWD,
+  ERR_ARITY_MISMATCH,
+  ERR_TYPE_MISMATCH,
 } err_t;
 
 ///////////////////////////////////////////
@@ -96,40 +98,52 @@ typedef struct Intern {
   arrlist_t entries;
 } intern_t;
 
-typedef enum InternReservedKeywords {
-  INTERN_ADD,           // +
-  INTERN_ADD_ASSIGN,    // +=
-  INTERN_SUB,           // -
-  INTERN_SUB_ASSIGN,    // -=
-  INTERN_DIV,           // /
-  INTERN_DIV_ASSIGN,    // /=
-  INTERN_MUL,           // *
-  INTERN_MUL_ASSIGN,    // *=
-  INTERN_MOD,           // %
-  INTERN_MOD_ASSIGN,    // %=
-  INTERN_INC,           // ++
-  INTERN_DEC,           // --
-  INTERN_BITAND,        // &
-  INTERN_BITAND_ASSIGN, // &=
-  INTERN_BITOR,         // |
-  INTERN_BITOR_ASSIGN,  // |=
-  INTERN_SHL,           // <<
-  INTERN_SHL_ASSIGN,    // <<=
-  INTERN_SHR,           // >>
-  INTERN_SHR_ASSIGN,    // >>=
-  INTERN_XOR,           // ^
-  INTERN_XOR_ASSIGN,    // ^=
-  INTERN_EQL,           // =
-  INTERN_NEQ,           // !=
-  INTERN_GT,            // >
-  INTERN_GTE,           // >=
-  INTERN_LT,            // <
-  INTERN_LTE,           // <=
-  INTERN_AND,           // and
-  INTERN_OR,            // or
-  INTERN_DEF,           // define
-  INTERN_FN,            // fn
-  INTERN_RESERVED_COUNT,
+typedef enum InternKeywords {
+  INTERN_ADD,            // +
+  INTERN_ADD_ASSIGN,     // +=
+  INTERN_SUB,            // -
+  INTERN_SUB_ASSIGN,     // -=
+  INTERN_DIV,            // /
+  INTERN_DIV_ASSIGN,     // /=
+  INTERN_MUL,            // *
+  INTERN_MUL_ASSIGN,     // *=
+  INTERN_MOD,            // %
+  INTERN_MOD_ASSIGN,     // %=
+  INTERN_BITAND,         // &
+  INTERN_BITAND_ASSIGN,  // &=
+  INTERN_BITOR,          // |
+  INTERN_BITOR_ASSIGN,   // |=
+  INTERN_XOR,            // ^
+  INTERN_XOR_ASSIGN,     // ^=
+  INTERN_INC,            // ++
+  INTERN_DEC,            // --
+  INTERN_SHL,            // <<
+  INTERN_SHL_ASSIGN,     // <<=
+  INTERN_SHR,            // >>
+  INTERN_SHR_ASSIGN,     // >>=
+  INTERN_EQL,            // =
+  INTERN_NEQ,            // !=
+  INTERN_GT,             // >
+  INTERN_GTE,            // >=
+  INTERN_LT,             // <
+  INTERN_LTE,            // <=
+  INTERN_AND,            // and
+  INTERN_OR,             // or
+  INTERN_DEF,            // define
+  INTERN_FN,             // fn
+  INTERN_IF,             // if
+  INTERN_FOR,            // for
+  INTERN_WHILE,          // while
+  INTERN_CONTINUE,       // continue
+  INTERN_BREAK,          // break
+  INTERN_RETURN,         // return
+  INTERN_QUOTE,          // quote
+  INTERN_QUASIQUOTE,     // quasiquote
+  INTERN_UNQUOTE,        // unquote
+  INTERN_SPLICE_UNQUOTE, // splice-unquote
+  INTERN_RUNTIME,        // runtime
+  INTERN_COMPTIME,       // comptime
+  INTERN_KEYWORD_COUNT,
 } intern_kwd_t;
 
 intern_t intern_new(size_t cap_p2);
@@ -212,10 +226,12 @@ ast_id prs_parse(prs_t *prs, err_t *err, tok_t tok);
 // Print
 //
 
-void ast_print(FILE *out, prs_t *prs, ast_id id);
+void ast_print(FILE *out, prs_t *prs, ast_t ast);
+void ast_print_id(FILE *out, prs_t *prs, ast_id id);
 
 ///////////////////////////////////////
 // Codegen
 //
 
-void cg_emit(FILE *out, prs_t *prs, ast_id id, err_t *err);
+void cg_emit(FILE *out, prs_t *prs, ast_t ast, err_t *err);
+void cg_emit_id(FILE *out, prs_t *prs, ast_id id, err_t *err);
