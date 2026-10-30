@@ -18,6 +18,7 @@ typedef enum Error {
   ERR_INVALID_RESERVED_KWD,
   ERR_ARITY_MISMATCH,
   ERR_TYPE_MISMATCH,
+  ERR_STMT_IN_EXPR,
 } err_t;
 
 ///////////////////////////////////////////
@@ -143,6 +144,7 @@ typedef enum InternKeywords {
   INTERN_SPLICE_UNQUOTE, // splice-unquote
   INTERN_RUNTIME,        // runtime
   INTERN_COMPTIME,       // comptime
+  INTERN_UNDERSCORE,     // _
   INTERN_KEYWORD_COUNT,
 } intern_kwd_t;
 
@@ -226,12 +228,19 @@ ast_id prs_parse(prs_t *prs, err_t *err, tok_t tok);
 // Print
 //
 
-void ast_print(FILE *out, prs_t *prs, ast_t ast);
-void ast_print_id(FILE *out, prs_t *prs, ast_id id);
+void ast_print(prs_t *prs, FILE *out, ast_t ast);
+void ast_print_id(prs_t *prs, FILE *out, ast_id id);
 
 ///////////////////////////////////////
 // Codegen
 //
 
-void cg_emit(FILE *out, prs_t *prs, ast_t ast, err_t *err);
-void cg_emit_id(FILE *out, prs_t *prs, ast_id id, err_t *err);
+typedef struct Codegen {
+  prs_t *prs;
+  FILE *out;
+  bool comptime;
+} cg_t;
+
+cg_t cg_create(prs_t *prs, FILE *out);
+void cg_emit(cg_t *cg, FILE *out, bool isstmt, ast_t ast, err_t *err);
+void cg_emit_id(cg_t *cg, FILE *out, bool isstmt, ast_id id, err_t *err);
