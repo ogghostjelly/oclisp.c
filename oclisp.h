@@ -55,12 +55,12 @@ typedef struct Token {
 // tokenizer
 typedef struct Tokenizer {
   // input buffer
-  char *inp;
+  const char *inp;
   // current offset position into input buffer
   size_t off;
 } tk_t;
 
-tk_t tk_create(char *inp);
+tk_t tk_create(const char *inp);
 bool tk_cont(tk_t *tk);
 tok_t tk_next(tk_t *tk, err_t *err);
 
@@ -238,9 +238,9 @@ void ast_print_id(prs_t *prs, FILE *out, ast_id id);
 typedef struct Codegen {
   prs_t *prs;
   FILE *out;
-  bool comptime;
+  bool runtime;
 } cg_t;
 
 cg_t cg_create(prs_t *prs, FILE *out);
-void cg_emit(cg_t *cg, FILE *out, bool isstmt, ast_t ast, err_t *err);
-void cg_emit_id(cg_t *cg, FILE *out, bool isstmt, ast_id id, err_t *err);
+void cg_emit(cg_t *cg, ast_t ast, err_t *err);
+void cg_emit_id(cg_t *cg, ast_id id, err_t *err);

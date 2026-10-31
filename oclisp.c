@@ -18,8 +18,9 @@ mkdir -p ./build
 echo "gcc $FLAGS "$0" -o ./build/oclisp"
 /bin/env gcc $FLAGS "$0" -o ./build/oclisp
 chmod +x ./build/oclisp
-echo "$RUN ./build/oclisp"
-$RUN ./build/oclisp
+shift
+echo "$RUN ./build/oclisp $@"
+$RUN ./build/oclisp $@
 
 exit 0
 #endif
@@ -35,7 +36,7 @@ exit 0
 // 
 
 // create a tokenizer
-tk_t tk_create(char *inp) {
+tk_t tk_create(const char *inp) {
   return (tk_t){inp, 0};
 }
 
@@ -364,6 +365,7 @@ ast_t ast_pool_get(ast_pool_t *pool, ast_id id) {
   return (ast_t){tag, off, data};
 }
 
+// replace the lists next ptr with `next` then return the new end of the list
 ast_id ast_pool_list_append(ast_pool_t *pool, ast_id id, ast_id next) {
   uint32_t extra = ((uint32_t *)pool->extra.ptr)[id.id];
   ((ast_id *)pool->list_next.ptr)[extra] = next;
@@ -379,6 +381,7 @@ void ast_pool_free(ast_pool_t *pool) {
   arrlist_free(&pool->list_next);
 }
 
+// iterate through a list
 typedef struct ListIterator {
   ast_pool_t *pool;
   bool is_short;
@@ -386,6 +389,7 @@ typedef struct ListIterator {
   ast_id next;
 } ast_lsiter_t;
 
+// create a new list iterator
 ast_lsiter_t ast_lsiter_new(ast_pool_t *pool, ast_t ast) {
   assert(ast.tag <= AST_LIST);
   bool is_short = !(ast.tag & 1);
@@ -394,10 +398,12 @@ ast_lsiter_t ast_lsiter_new(ast_pool_t *pool, ast_t ast) {
   return (ast_lsiter_t){pool, is_short, value, next};
 }
 
+// does the list still have more items?
 bool ast_lsiter_cont(ast_lsiter_t *iter) {
   return !(iter->value.id == AST_NULL.id);
 }
 
+// get the next item in the list.
 ast_id ast_lsiter_next(ast_lsiter_t *iter) {
   assert(ast_lsiter_cont(iter));
   ast_id ret = iter->value;
@@ -599,67 +605,35 @@ void ast_print(prs_t *prs, FILE *out, ast_t ast) {
 //
 
 cg_t cg_create(prs_t *prs, FILE *out) {
-  return (cg_t){prs, out, false};
+  return (cg_t){prs, out, true};
 }
 
-typedef struct CgPrinter {
-  cg_t *cg;
-  size_t size;
-  char *buf;
-  FILE *file;
-} cg_printer_t;
-
-cg_printer_t *cgprinter(cg_t *cg) {
-  cg_printer_t *p = malloc(sizeof(cg_printer_t));
-  p->cg = cg;
-  p->size = 0;
-  p->buf = NULL;
-  p->file = open_memstream(&p->buf, &p->size);
-  return p;
-}
-
-void cgprinter_finish(cg_printer_t *p) {
-  fflush(p->file);
-  if (p->size != 0) {
-    rewind(p->file);
-    if (p->cg->comptime) {
-      for (int i = 0; i < p->size; i++) {
-        fputc(fgetc(p->file), p->cg->out);
-      }
-    } else {
-      fprintf(p->cg->out, "printf(\"");
-      for (int i = 0; i < p->size; i++) {
-        char c = fgetc(p->file);
-        if (c == '"' || c == '\\') fputc('\\', p->cg->out);
-        fputc(c, p->cg->out);
-      }
-      fprintf(p->cg->out, "\");");
-    }
-  }
-  fclose(p->file);
-  free(p->buf);
-  free(p);
-}
-
-void cgprinter_print(cg_printer_t *p, char const *restrict format, ...) {
-  va_list ap;
-  va_start(ap, format);
-  vfprintf(p->file, format, ap);
-  va_end(ap);
+void cgprint_begin(cg_t *cg) { if (cg->runtime) fprintf(cg->out, "printf(\""); }
+void cgprint_end(cg_t *cg) { if (cg->runtime) fprintf(cg->out, "\");"); }
+void cgprint_put(cg_t *cg, char c) {
+  if (cg->runtime && (c == '"' || c == '\\')) fputc('\\', cg->out);
+  if (cg->runtime && (c == '%')) fputc('%', cg->out);
+  fputc(c, cg->out);
 }
 
 void cgprint(cg_t *cg, char const *restrict format, ...) {
   va_list ap;
-  va_start(ap, format);
-  cg_printer_t *p = cgprinter(cg);
-  vfprintf(p->file, format, ap);
-  cgprinter_finish(p);
-  va_end(ap);
-}
 
-// Convert an oclisp AST into C code given its id.
-void cg_emit_id(cg_t *cg, FILE *out, bool isstmt, ast_id id, err_t *err) {
-  cg_emit(cg, out, isstmt, ast_pool_get(cg->prs->pool, id), err);
+  va_start(ap, format);
+  size_t size = vsnprintf(NULL, 0, format, ap) + 1;
+  va_end(ap);
+
+  if (size > 1) {
+    va_start(ap, format);
+    char buf[size];
+    vsnprintf(buf, size, format, ap);
+    va_end(ap);
+
+    cgprint_begin(cg);
+    char *ptr = buf;
+    while (*ptr) cgprint_put(cg, *ptr++);
+    cgprint_end(cg);
+  }
 }
 
 // emit a list of `delim` separated values.
@@ -667,7 +641,8 @@ void cg_emit_id(cg_t *cg, FILE *out, bool isstmt, ast_id id, err_t *err) {
 // `begin` is prended to the whole output. `end` is appended to the whole output.
 // if the length of iter is below `minlen` and minlen != -1 ERR_ARITY_MISMATCH is thrown.
 // if the length of iter is above `maxlen` and maxlen != -1 ERR_ARITY_MISMATCH is thrown.
-void cg_emit_join_adv(cg_t *cg, FILE *out, bool isstmt, ast_lsiter_t iter, err_t *err,
+// each value is emitted using the given `emit` function.
+void cg_emit_join_adv(cg_t *cg, void (*emit)(cg_t *, ast_id, err_t *err), ast_lsiter_t iter, err_t *err,
                       int8_t minlen, int8_t maxlen, bool add_spacing,
                       const char *begin, const char *prefix, const char *postfix, const char *delim, const char *end) {
   cgprint(cg, "%s", begin);
@@ -675,7 +650,7 @@ void cg_emit_join_adv(cg_t *cg, FILE *out, bool isstmt, ast_lsiter_t iter, err_t
   
   if (ast_lsiter_cont(&iter) && (len++, 1)) {
     cgprint(cg, "%s", prefix);
-    cg_emit_id(cg, out, isstmt, ast_lsiter_next(&iter), err);
+    emit(cg, ast_lsiter_next(&iter), err);
     if (*err != OK) return;
     cgprint(cg, "%s", postfix);
   }
@@ -684,7 +659,7 @@ void cg_emit_join_adv(cg_t *cg, FILE *out, bool isstmt, ast_lsiter_t iter, err_t
     if (add_spacing) cgprint(cg, " %s ", delim);
     else cgprint(cg, "%s", delim);
     cgprint(cg, "%s", prefix);
-    cg_emit_id(cg, out, isstmt, ast_lsiter_next(&iter), err);
+    emit(cg, ast_lsiter_next(&iter), err);
     if (*err != OK) return;
     cgprint(cg, "%s", postfix);
   }
@@ -695,262 +670,233 @@ void cg_emit_join_adv(cg_t *cg, FILE *out, bool isstmt, ast_lsiter_t iter, err_t
 }
 
 // emit a list of `delim` separated values.
-void cg_emit_join(cg_t *cg, FILE *out, bool isstmt, ast_lsiter_t iter, err_t *err, const char *begin, const char *delim, const char *end) {
-  cg_emit_join_adv(cg, out, isstmt, iter, err, 0, -1, false, begin, "", "", delim, end);
+void cg_emit_join(cg_t *cg, ast_lsiter_t iter, err_t *err, const char *begin, const char *delim, const char *end) {
+  cg_emit_join_adv(cg, cg_emit_id, iter, err, 0, -1, false, begin, "", "", delim, end);
 }
-void cg_emit_anyop(cg_t *cg, FILE *out, ast_lsiter_t iter, err_t *err, const char *op) {
-  cg_emit_join_adv(cg, out, false, iter, err, 1, -1, true, "(", "", "", op, ")");
+void cg_emit_anyop(cg_t *cg, ast_lsiter_t iter, err_t *err, const char *op) {
+  cg_emit_join_adv(cg, cg_emit_id, iter, err, 1, -1, true, "(", "", "", op, ")");
 }
-void cg_emit_postfix(cg_t *cg, FILE *out, ast_lsiter_t iter, err_t *err, const char *op) {
-  cg_emit_join_adv(cg, out, false, iter, err, 1, -1, false, "(", "", op, ", ", ")");
+void cg_emit_postfix(cg_t *cg, ast_lsiter_t iter, err_t *err, const char *op) {
+  cg_emit_join_adv(cg, cg_emit_id, iter, err, 1, -1, false, "(", "", op, ", ", ")");
 }
-void cg_emit_binop(cg_t *cg, FILE *out, ast_lsiter_t iter, err_t *err, const char *op) {
-  cg_emit_join_adv(cg, out, false, iter, err, 2, 2, true, "(", "", "", op, ")");
+void cg_emit_binop(cg_t *cg, ast_lsiter_t iter, err_t *err, const char *op) {
+  cg_emit_join_adv(cg, cg_emit_id, iter, err, 2, 2, true, "(", "", "", op, ")");
 }
 
-void cg_emit_tn(cg_t *cg, FILE *out, ast_id id, err_t *err) {
+void cg_emit_tn(cg_t *cg, ast_id id, err_t *err) {
   ast_t ast = ast_pool_get(cg->prs->pool, id);
   if (ast.tag > AST_LIST) { *err = ERR_TYPE_MISMATCH; return; }
   ast_lsiter_t iter = ast_lsiter_new(cg->prs->pool, ast);
-
-  if (!ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
-  cg_emit_id(cg, out, false, ast_lsiter_next(&iter), err);
-  if (*err != OK) return;
-  cgprint(cg, " ");
-
-  if (!ast_lsiter_cont(&iter)) { cgprint(cg, "anon%x", rand()); return; };
-  cg_emit_id(cg, out, false, ast_lsiter_next(&iter), err);
-  if (*err != OK) return;
-
-  // eof
-  if (ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
+  cg_emit_join_adv(cg, cg_emit_id, iter, err, 2, 2, false, "", "", "", " ", "");
 }
 
-void cg_emit_params(cg_t *cg, FILE *out, ast_t ast, err_t *err) {
+void cg_emit_params(cg_t *cg, ast_t ast, err_t *err) {
   if (ast.tag > AST_LIST) { *err = ERR_TYPE_MISMATCH; return; }
   ast_lsiter_t iter = ast_lsiter_new(cg->prs->pool, ast);
-  cgprint(cg, "(");
-  if (ast_lsiter_cont(&iter)) {
-    cg_emit_tn(cg, out, ast_lsiter_next(&iter), err);
-    if (*err != OK) return;
-  }
-  while (ast_lsiter_cont(&iter)) {
-    cgprint(cg, ", ");
-    cg_emit_tn(cg, out, ast_lsiter_next(&iter), err);
-    if (*err != OK) return;
-  }
-  cgprint(cg, ")");
+  cg_emit_join_adv(cg, cg_emit_tn, iter, err, 0, -1, false, "(", "", "", ", ", ")");
 }
 
-void cg_emit_def(cg_t *cg, FILE *out, bool isstmt, ast_lsiter_t iter, err_t *err) {
-  if (!isstmt) { *err = ERR_STMT_IN_EXPR; return; }
+void cg_emit_block(cg_t *cg, ast_lsiter_t iter, err_t *err) {
+  cg_emit_join_adv(cg, cg_emit_id, iter, err, 0, -1, false, "{", "", ";", "", "}");
+}
+
+void cg_emit_def(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   // lhs
   if (!ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
-  cg_emit_tn(cg, out, ast_lsiter_next(&iter), err);
+  cg_emit_tn(cg, ast_lsiter_next(&iter), err);
   if (*err != OK) return;
-  cgprint(cg, " = ");
   // rhs
+  cgprint(cg, " = ");
   if (!ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
-  cg_emit_id(cg, out, false, ast_lsiter_next(&iter), err);
+  cg_emit_id(cg, ast_lsiter_next(&iter), err);
   if (*err != OK) return;
   // eof
   if (ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
 }
 
-void cg_emit_fn(cg_t *cg, FILE *out, bool isstmt, ast_lsiter_t iter, err_t *err) {
-  if (!isstmt) { *err = ERR_STMT_IN_EXPR; return; }
+void cg_emit_fn(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   // def
   if (!ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
-  cg_emit_tn(cg, out, ast_lsiter_next(&iter), err);
+  cg_emit_tn(cg, ast_lsiter_next(&iter), err);
   if (*err != OK) return;
   // params
   if (!ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
-  cg_emit_params(cg, out, ast_pool_get(cg->prs->pool, ast_lsiter_next(&iter)), err);
+  cg_emit_params(cg, ast_pool_get(cg->prs->pool, ast_lsiter_next(&iter)), err);
   if (*err != OK) return;
   // body
-  cgprint(cg, " {");
-  while (ast_lsiter_cont(&iter)) {
-    cg_emit_id(cg, out, true, ast_lsiter_next(&iter), err);
-    if (*err != OK) return;
-    cgprint(cg, ";");
-  }
-  cgprint(cg, "}");
+  cg_emit_block(cg, iter, err);
 }
 
-void cg_emit_if(cg_t *cg, FILE *out, bool isstmt, ast_lsiter_t iter, err_t *err) {
-  if (!isstmt) { *err = ERR_STMT_IN_EXPR; return; }
+void cg_emit_if(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   // cond
   cgprint(cg, "if (");
   if (!ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
-  cg_emit_id(cg, out, false, ast_lsiter_next(&iter), err);
+  cg_emit_id(cg, ast_lsiter_next(&iter), err);
   if (*err != OK) return;
   cgprint(cg, ") {");
   // body
   if (!ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
-  cg_emit_id(cg, out, true, ast_lsiter_next(&iter), err);
+  cg_emit_id(cg, ast_lsiter_next(&iter), err);
   if (*err != OK) return;
   // else
   cgprint(cg, "} else {");
   if (!ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
-  cg_emit_id(cg, out, true, ast_lsiter_next(&iter), err);
+  cg_emit_id(cg, ast_lsiter_next(&iter), err);
   if (*err != OK) return;
   cgprint(cg, "}");
   // eof
   if (ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
 }
 
-void cg_emit_cf(cg_t *cg, FILE *out, bool isstmt, ast_lsiter_t iter, err_t *err, const char *op) {
-  if (!isstmt) { *err = ERR_STMT_IN_EXPR; return; }
+void cg_emit_cf(cg_t *cg, ast_lsiter_t iter, err_t *err, const char *op) {
   cgprint(cg, "%s", op);
   // eof
   if (ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
 }
 
-void cg_emit_return(cg_t *cg, FILE *out, bool isstmt, ast_lsiter_t iter, err_t *err) {
-  if (!isstmt) { *err = ERR_STMT_IN_EXPR; return; }
+void cg_emit_return(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   // value
   cgprint(cg, "return ");
   if (!ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
-  cg_emit_id(cg, out, false, ast_lsiter_next(&iter), err);
+  cg_emit_id(cg, ast_lsiter_next(&iter), err);
   if (*err != OK) return;
   // eof
   if (ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
 }
 
-void cg_emit_for(cg_t *cg, FILE *out, bool isstmt, ast_lsiter_t iter, err_t *err) {
-  if (!isstmt) { *err = ERR_STMT_IN_EXPR; return; };
+void cg_emit_for(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   // init
   cgprint(cg, "for (");
   if (!ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
-  cg_emit_id(cg, out, true, ast_lsiter_next(&iter), err);
+  cg_emit_id(cg, ast_lsiter_next(&iter), err);
   if (*err != OK) return;
   // cond
   cgprint(cg, "; ");
   if (!ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
-  cg_emit_id(cg, out, false, ast_lsiter_next(&iter), err);
+  cg_emit_id(cg, ast_lsiter_next(&iter), err);
   if (*err != OK) return;
   // inc
   cgprint(cg, "; ");
   if (!ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
-  cg_emit_id(cg, out, false, ast_lsiter_next(&iter), err);
+  cg_emit_id(cg, ast_lsiter_next(&iter), err);
   if (*err != OK) return;
   // body
-  cgprint(cg, ") {");
-  while (ast_lsiter_cont(&iter)) {
-    cg_emit_id(cg, out, true, ast_lsiter_next(&iter), err);
-    if (*err != OK) return;
-    cgprint(cg, ";");
-  }
-  cgprint(cg, "}");
+  cgprint(cg, ") ");
+  cg_emit_block(cg, iter, err);
 }
 
-void cg_emit_while(cg_t *cg, FILE *out, bool isstmt, ast_lsiter_t iter, err_t *err) {
-  if (!isstmt) { *err = ERR_STMT_IN_EXPR; return; }
+void cg_emit_while(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   // cond
   cgprint(cg, "while (");
   if (!ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
-  cg_emit_id(cg, out, false, ast_lsiter_next(&iter), err);
+  cg_emit_id(cg, ast_lsiter_next(&iter), err);
   if (*err != OK) return;
   // body
-  cgprint(cg, ") {");
-  while (ast_lsiter_cont(&iter)) {
-    cg_emit_id(cg, out, true, ast_lsiter_next(&iter), err);
-    if (*err != OK) return;
-    cgprint(cg, ";");
-  }
-  cgprint(cg, "}");
+  cgprint(cg, ") ");
+  cg_emit_block(cg, iter, err);
 }
 
-void cg_emit_comptime(cg_t *cg, FILE *out, bool isstmt, ast_lsiter_t iter, err_t *err) {
+void cg_emit_comptime(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   if (!ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
-  bool prev = cg->comptime;
-  cg->comptime = true;
   ast_t fmt = ast_pool_get(cg->prs->pool, ast_lsiter_next(&iter));
+  if (!ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
+  ast_id value = ast_lsiter_next(&iter);
+  
+  bool prev = cg->runtime;
+  cg->runtime = false;
   if (fmt.tag == AST_SYMBOL && fmt.data.extra == INTERN_UNDERSCORE) {
-    cg_emit_id(cg, out, true, ast_lsiter_next(&iter), err);
+    cg_emit_id(cg, value, err);
   } else {
     cgprint(cg, "printf(");
-    cg_emit(cg, out, false, fmt, err);
-    cgprint(cg, ",");
-    cg_emit_id(cg, out, false, ast_lsiter_next(&iter), err);
-    cgprint(cg, ")");
+    cg_emit(cg, fmt, err);
+    cgprint(cg, ", ");
+    cg_emit_id(cg, value, err);
+    cgprint(cg, ");");
   }
-  cg->comptime = prev;
+  cg->runtime = prev;
   if (*err != OK) return;
+
   // eof
   if (ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
 }
 
-void cg_emit_runtime(cg_t *cg, FILE *out, bool isstmt, ast_lsiter_t iter, err_t *err) {
-  if (!isstmt) { *err = ERR_STMT_IN_EXPR; return; }
+void cg_emit_runtime(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   if (!ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
-  bool prev = cg->comptime;
-  cg->comptime = false;
-  cg_emit_id(cg, out, false, ast_lsiter_next(&iter), err);
-  cg->comptime = prev;
+  ast_id value = ast_lsiter_next(&iter);
+
+  bool prev = cg->runtime;
+  cg->runtime = true;
+  cg_emit_id(cg, value, err);
   if (*err != OK) return;
+  cg->runtime = prev;
+
   // eof
   if (ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
 }
 
 // emit the result of calling a keyword like (kwd params), e.g (+ 1 2) or (runtime x).
-void cg_emit_kwd(cg_t *cg, FILE *out, bool isstmt, intern_kwd_t kwd, err_t *err, ast_lsiter_t args) {
+void cg_emit_kwd(cg_t *cg, intern_kwd_t kwd, err_t *err, ast_lsiter_t args) {
   switch  (kwd) {
-  case INTERN_ADD:            return cg_emit_anyop(cg, out, args, err, "+");
-  case INTERN_ADD_ASSIGN:     return cg_emit_anyop(cg, out, args, err, "+=");
-  case INTERN_SUB:            return cg_emit_anyop(cg, out, args, err, "-");
-  case INTERN_SUB_ASSIGN:     return cg_emit_anyop(cg, out, args, err, "-=");
-  case INTERN_DIV:            return cg_emit_anyop(cg, out, args, err, "/");
-  case INTERN_DIV_ASSIGN:     return cg_emit_anyop(cg, out, args, err, "/=");
-  case INTERN_MUL:            return cg_emit_anyop(cg, out, args, err, "*");
-  case INTERN_MUL_ASSIGN:     return cg_emit_anyop(cg, out, args, err, "*=");
-  case INTERN_MOD:            return cg_emit_anyop(cg, out, args, err, "%");
-  case INTERN_MOD_ASSIGN:     return cg_emit_anyop(cg, out, args, err, "%=");
-  case INTERN_BITAND:         return cg_emit_anyop(cg, out, args, err, "&");
-  case INTERN_BITAND_ASSIGN:  return cg_emit_anyop(cg, out, args, err, "&=");
-  case INTERN_BITOR:          return cg_emit_anyop(cg, out, args, err, "|");
-  case INTERN_BITOR_ASSIGN:   return cg_emit_anyop(cg, out, args, err, "|=");
-  case INTERN_XOR:            return cg_emit_anyop(cg, out, args, err, "^");
-  case INTERN_XOR_ASSIGN:     return cg_emit_anyop(cg, out, args, err, "^=");
-  case INTERN_INC:            return cg_emit_postfix(cg, out, args, err, "++");
-  case INTERN_DEC:            return cg_emit_postfix(cg, out, args, err, "--");
-  case INTERN_SHL:            return cg_emit_binop(cg, out, args, err, "<<");
-  case INTERN_SHL_ASSIGN:     return cg_emit_binop(cg, out, args, err, "<<=");
-  case INTERN_SHR:            return cg_emit_binop(cg, out, args, err, ">>");
-  case INTERN_SHR_ASSIGN:     return cg_emit_binop(cg, out, args, err, ">>=");
-  case INTERN_EQL:            return cg_emit_binop(cg, out, args, err, "=");
-  case INTERN_NEQ:            return cg_emit_binop(cg, out, args, err, "!=");
-  case INTERN_GT:             return cg_emit_binop(cg, out, args, err, ">");
-  case INTERN_GTE:            return cg_emit_binop(cg, out, args, err, ">=");
-  case INTERN_LT:             return cg_emit_binop(cg, out, args, err, "<");
-  case INTERN_LTE:            return cg_emit_binop(cg, out, args, err, "<=");
-  case INTERN_AND:            return cg_emit_anyop(cg, out, args, err, "&&");
-  case INTERN_OR:             return cg_emit_anyop(cg, out, args, err, "||");
-  case INTERN_DEF:            return cg_emit_def(cg, out, isstmt, args, err);
-  case INTERN_FN:             return cg_emit_fn(cg, out, isstmt, args, err);
-  case INTERN_IF:             return cg_emit_if(cg, out, isstmt, args, err);
-  case INTERN_FOR:            return cg_emit_for(cg, out, isstmt, args, err);
-  case INTERN_WHILE:          return cg_emit_while(cg, out, isstmt, args, err);
-  case INTERN_CONTINUE:       return cg_emit_cf(cg, out, isstmt, args, err, "continue");
-  case INTERN_BREAK:          return cg_emit_cf(cg, out, isstmt, args, err, "break");
-  case INTERN_RETURN:         return cg_emit_return(cg, out, isstmt, args, err);
-  case INTERN_QUOTE:          assert(0 && "TODO");
-  case INTERN_QUASIQUOTE:     assert(0 && "TODO");
-  case INTERN_UNQUOTE:        assert(0 && "TODO");
-  case INTERN_SPLICE_UNQUOTE: assert(0 && "TODO");
-  case INTERN_RUNTIME:        return cg_emit_runtime(cg, out, isstmt, args, err);
-  case INTERN_COMPTIME:       return cg_emit_comptime(cg, out, isstmt, args, err);
+  case INTERN_ADD:            return cg_emit_anyop(cg, args, err, "+");
+  case INTERN_ADD_ASSIGN:     return cg_emit_anyop(cg, args, err, "+=");
+  case INTERN_SUB:            return cg_emit_anyop(cg, args, err, "-");
+  case INTERN_SUB_ASSIGN:     return cg_emit_anyop(cg, args, err, "-=");
+  case INTERN_DIV:            return cg_emit_anyop(cg, args, err, "/");
+  case INTERN_DIV_ASSIGN:     return cg_emit_anyop(cg, args, err, "/=");
+  case INTERN_MUL:            return cg_emit_anyop(cg, args, err, "*");
+  case INTERN_MUL_ASSIGN:     return cg_emit_anyop(cg, args, err, "*=");
+  case INTERN_MOD:            return cg_emit_anyop(cg, args, err, "%");
+  case INTERN_MOD_ASSIGN:     return cg_emit_anyop(cg, args, err, "%=");
+  case INTERN_BITAND:         return cg_emit_anyop(cg, args, err, "&");
+  case INTERN_BITAND_ASSIGN:  return cg_emit_anyop(cg, args, err, "&=");
+  case INTERN_BITOR:          return cg_emit_anyop(cg, args, err, "|");
+  case INTERN_BITOR_ASSIGN:   return cg_emit_anyop(cg, args, err, "|=");
+  case INTERN_XOR:            return cg_emit_anyop(cg, args, err, "^");
+  case INTERN_XOR_ASSIGN:     return cg_emit_anyop(cg, args, err, "^=");
+  case INTERN_INC:            return cg_emit_postfix(cg, args, err, "++");
+  case INTERN_DEC:            return cg_emit_postfix(cg, args, err, "--");
+  case INTERN_SHL:            return cg_emit_binop(cg, args, err, "<<");
+  case INTERN_SHL_ASSIGN:     return cg_emit_binop(cg, args, err, "<<=");
+  case INTERN_SHR:            return cg_emit_binop(cg, args, err, ">>");
+  case INTERN_SHR_ASSIGN:     return cg_emit_binop(cg, args, err, ">>=");
+  case INTERN_EQL:            return cg_emit_binop(cg, args, err, "=");
+  case INTERN_NEQ:            return cg_emit_binop(cg, args, err, "!=");
+  case INTERN_GT:             return cg_emit_binop(cg, args, err, ">");
+  case INTERN_GTE:            return cg_emit_binop(cg, args, err, ">=");
+  case INTERN_LT:             return cg_emit_binop(cg, args, err, "<");
+  case INTERN_LTE:            return cg_emit_binop(cg, args, err, "<=");
+  case INTERN_AND:            return cg_emit_anyop(cg, args, err, "&&");
+  case INTERN_OR:             return cg_emit_anyop(cg, args, err, "||");
+  case INTERN_DEF:            return cg_emit_def(cg, args, err);
+  case INTERN_FN:             return cg_emit_fn(cg, args, err);
+  case INTERN_IF:             return cg_emit_if(cg, args, err);
+  case INTERN_FOR:            return cg_emit_for(cg, args, err);
+  case INTERN_WHILE:          return cg_emit_while(cg, args, err);
+  case INTERN_CONTINUE:       return cg_emit_cf(cg, args, err, "continue");
+  case INTERN_BREAK:          return cg_emit_cf(cg, args, err, "break");
+  case INTERN_RETURN:         return cg_emit_return(cg, args, err);
+  case INTERN_QUOTE:          assert(0 && "reserved kwd");
+  case INTERN_QUASIQUOTE:     assert(0 && "reserved kwd");
+  case INTERN_UNQUOTE:        assert(0 && "reserved kwd");
+  case INTERN_SPLICE_UNQUOTE: assert(0 && "reserved kwd");
+  case INTERN_RUNTIME:        return cg_emit_runtime(cg, args, err);
+  case INTERN_COMPTIME:       return cg_emit_comptime(cg, args, err);
   case INTERN_UNDERSCORE:     { *err = ERR_INVALID_RESERVED_KWD; return; }
   case INTERN_KEYWORD_COUNT: assert(0 && "invalid kwd");
   }
 }
 
+// Convert an oclisp AST into C code given its id.
+void cg_emit_id(cg_t *cg, ast_id id, err_t *err) {
+  cg_emit(cg, ast_pool_get(cg->prs->pool, id), err);
+}
+
 // Convert an oclisp AST into C code.
-void cg_emit(cg_t *cg, FILE *out, bool isstmt, ast_t ast, err_t *err) {
+void cg_emit(cg_t *cg, ast_t ast, err_t *err) {
   switch (ast.tag) {
   case AST_SHORTCOMPOUND:
   case AST_COMPOUND:
-    cg_emit_join(cg, out, false, ast_lsiter_new(cg->prs->pool, ast), err, "{", ", ", "}");
+    cg_emit_join(cg, ast_lsiter_new(cg->prs->pool, ast), err, "{", ", ", "}");
     break;
   case AST_SHORTLIST:
   case AST_LIST: {
@@ -962,12 +908,12 @@ void cg_emit(cg_t *cg, FILE *out, bool isstmt, ast_t ast, err_t *err) {
 
     ast_t fst = ast_pool_get(cg->prs->pool, ast_lsiter_next(&iter));    
     if (fst.tag == AST_SYMBOL && fst.data.extra < INTERN_KEYWORD_COUNT) {
-      return cg_emit_kwd(cg, out, isstmt, fst.data.extra, err, iter);
+      return cg_emit_kwd(cg, fst.data.extra, err, iter);
     }
 
-    cg_emit(cg, out, false, fst, err);
+    cg_emit(cg, fst, err);
     if (*err != OK) return;
-    cg_emit_join(cg, out, false, iter, err, "(", ", ", ")");
+    cg_emit_join(cg, iter, err, "(", ", ", ")");
     break;
   }
   case AST_SYMBOL: {
@@ -976,27 +922,36 @@ void cg_emit(cg_t *cg, FILE *out, bool isstmt, ast_t ast, err_t *err) {
       *err = ERR_INVALID_RESERVED_KWD;
       return;
     }
-    cg_printer_t *p = cgprinter(cg);
-    ast_print(cg->prs, p->file, ast);
-    cgprinter_finish(p);
+    intern_entry_t *entry = intern_get(cg->prs->intern, id);
+    cgprint_begin(cg);
+    for (int i = 0; i < entry->len; i++) { cgprint_put(cg, entry->key[i]); }
+    cgprint_end(cg);
     break;
   }
-  case AST_STRING:
+  case AST_STRING: {
+    const char *start = cg->prs->tk->inp + ast.off;
+    size_t len = ast.data.extra;
+    cgprint_begin(cg);
+    cgprint_put(cg, '\"');
+    for (int i = 0; i < len; i++) { cgprint_put(cg, start[i]); }
+    cgprint_put(cg, '\"');
+    cgprint_end(cg);
+    break;
+  }
   case AST_NUMBER: {
-    cg_printer_t *p = cgprinter(cg);
-    ast_print(cg->prs, p->file, ast);
-    cgprinter_finish(p);
+    const char *start = cg->prs->tk->inp + ast.off;
+    size_t len = ast.data.extra;
+    cgprint_begin(cg);
+    for (int i = 0; i < len; i++) { cgprint_put(cg, start[i]); }
+    cgprint_end(cg);
     break;
   }
   }
 }
 
-#ifdef test
 ///////////////////////////////////////
 // Test
 //
-
-#include <unistd.h>
 
 void test_arrlist() {
   size_t len = 0;
@@ -1065,7 +1020,9 @@ void test_ast_pool() {
   ast_pool_free(&pool);
 }
 
-int main() {
+#include <unistd.h>
+
+void test() {
   printf("pid = %i\n", getpid());
 
   printf("test_arrlist\n");
@@ -1078,12 +1035,11 @@ int main() {
   printf("done\n");
 }
 
-#else // test
 ///////////////////////////////////////
-// Main
+// Repl
 //
 
-int main() {
+int repl() {
   printf("> ");
   if (fflush(stdin) != 0) {
     fprintf(stderr, "failed to fflush(stdin). ferror(stdin) = %i\n", ferror(stdin));
@@ -1128,7 +1084,7 @@ int main() {
     printf("\n");
     printf(">");
     cg_t cg = cg_create(&prs, stdout);
-    cg_emit_id(&cg, stdout, true, ast, &err);
+    cg_emit_id(&cg, ast, &err);
     if (err != OK) {
       fprintf(stderr, "cg error: %i\n", err);
       goto end;
@@ -1143,4 +1099,76 @@ end:
   return errcode;
 }
 
-#endif // test
+///////////////////////////////////////
+// Main
+//
+
+#include <sys/mman.h>
+
+int main(int argc, char *argv[]) {
+  argc--; // first argument is always the file name.
+  if (argc-- == 0) { fprintf(stderr, "not enough arguments\n"); return -1; }
+  char *infp = argv[1];
+  if (argc-- == 0) { fprintf(stderr, "not enough arguments\n"); return -1; }
+  char *outfp = argv[2];
+
+  FILE *in= fopen(infp, "r");
+  if (ferror(in)) {
+    fprintf(stderr, "failed to fopen(%s), ferror(in) = %i\n", infp, ferror(in));
+    return -1;
+  }
+
+  fseek(in, 0, SEEK_END);
+  long buflen = ftell(in);
+  fseek(in, 0, SEEK_SET);
+
+  const char *buf = mmap(NULL, buflen, PROT_READ, MAP_PRIVATE, fileno(in), 0);
+  fclose(in);
+  
+  FILE *out = fopen(outfp, "w");
+  if (ferror(out)) {
+    fprintf(stderr, "failed to fopen(%s), ferror(in) = %i\n", outfp, ferror(out));
+    return -1;
+  }
+
+  tk_t tk = tk_create(buf);
+  ast_pool_t pool = ast_pool_new(1<<12);
+  intern_t intern = intern_new(9);
+  prs_t prs = prs_create(&tk, &pool, &intern);
+  err_t err = OK;
+
+  fprintf(out, "#include <stdio.h>\n");
+  fprintf(out, "int main() {");
+
+  while (tk_cont(&tk)) {
+    tok_t tok = tk_next(prs.tk, &err);
+    if (err != OK) {
+      fprintf(stderr, "tk error: %i\n", err);
+      goto end;
+    }
+
+    printf(">");
+    ast_id ast = prs_parse(&prs, &err, tok);
+    if (err != OK) {
+      fprintf(stderr, "prs error: %i\n", err);
+      goto end;
+    }
+    if (ast.id == AST_NULL.id) continue;
+    ast_print_id(&prs, stdout, ast);
+    printf("\n");
+
+    cg_t cg = cg_create(&prs, out);
+    cg_emit_id(&cg, ast, &err);
+    if (err != OK) {
+      fprintf(stderr, "cg error: %i\n", err);
+      goto end;
+    }
+  }
+
+  fprintf(out, "}");
+
+end:
+  munmap((void *)buf, buflen);
+  intern_free(&intern);
+  ast_pool_free(&pool);
+}
