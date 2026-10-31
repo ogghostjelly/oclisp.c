@@ -1,27 +1,9 @@
 #if 0
 set -e
-
-RUN=":"
-FLAGS=""
-
-DEBUGFLAGS="-g -fsanitize=address -fsanitize=undefined -fsanitize=leak"
-case "$1" in
-    ""|run) RUN=""; FLAGS="$DEBUGFLAGS" ;;
-    run-gdb) RUN="/bin/env gdb"; FLAGS="-g" ;;
-    build) RUN=":"; FLAGS="" ;;
-    test) RUN=""; FLAGS="$DEBUGFLAGS -Dtest" ;;
-    *) echo "unknown command $1, available options: run, run-gdb, build, test";
-       echo "leave empty to default to run"; exit 1 ;;
-esac
-
 mkdir -p ./build
-echo "gcc $FLAGS "$0" -o ./build/oclisp"
-/bin/env gcc $FLAGS "$0" -o ./build/oclisp
-chmod +x ./build/oclisp
-shift
-echo "$RUN ./build/oclisp $@"
-$RUN ./build/oclisp $@
-
+/bin/env gcc -DMODE_BUILD "$0" -o ./build/build
+chmod +x ./build/build
+./build/build "$0" $@
 exit 0
 #endif
 
@@ -724,6 +706,7 @@ void cg_emit_fn(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   cg_emit_params(cg, ast_pool_get(cg->prs->pool, ast_lsiter_next(&iter)), err);
   if (*err != OK) return;
   // body
+  cgprint(cg, " ");
   cg_emit_block(cg, iter, err);
 }
 
@@ -875,10 +858,10 @@ void cg_emit_kwd(cg_t *cg, intern_kwd_t kwd, err_t *err, ast_lsiter_t args) {
   case INTERN_CONTINUE:       return cg_emit_cf(cg, args, err, "continue");
   case INTERN_BREAK:          return cg_emit_cf(cg, args, err, "break");
   case INTERN_RETURN:         return cg_emit_return(cg, args, err);
-  case INTERN_QUOTE:          assert(0 && "reserved kwd");
-  case INTERN_QUASIQUOTE:     assert(0 && "reserved kwd");
-  case INTERN_UNQUOTE:        assert(0 && "reserved kwd");
-  case INTERN_SPLICE_UNQUOTE: assert(0 && "reserved kwd");
+  case INTERN_QUOTE:          assert(0 && "reserved kwd"); // TODO
+  case INTERN_QUASIQUOTE:     assert(0 && "reserved kwd"); // TODO
+  case INTERN_UNQUOTE:        assert(0 && "reserved kwd"); // TODO
+  case INTERN_SPLICE_UNQUOTE: assert(0 && "reserved kwd"); // TODO
   case INTERN_RUNTIME:        return cg_emit_runtime(cg, args, err);
   case INTERN_COMPTIME:       return cg_emit_comptime(cg, args, err);
   case INTERN_UNDERSCORE:     { *err = ERR_INVALID_RESERVED_KWD; return; }
@@ -950,8 +933,182 @@ void cg_emit(cg_t *cg, ast_t ast, err_t *err) {
 }
 
 ///////////////////////////////////////
+// Repl
+//
+
+// read-eval-print loop
+int repl() {
+  printf("> ");
+  if (fflush(stdin) != 0) {
+    fprintf(stderr, "failed to fflush(stdin). ferror(stdin) = %i\n", ferror(stdin));
+    return -1;
+  }
+  
+  char * buf = NULL;
+  size_t cap = 0;
+  ssize_t buf_len = getline(&buf, &cap, stdin);
+  if (buf_len < 0) {
+    fprintf(stderr, "failed to getline(..., stdin). ferror(stdin) = %i\n", ferror(stdin));
+    return -1;
+  }
+
+  printf("got:%s\n", buf);
+
+  tk_t tk = tk_create(buf);
+  ast_pool_t pool = ast_pool_new(1<<12);
+  intern_t intern = intern_new(9);
+  prs_t prs = prs_create(&tk, &pool, &intern);
+  int errcode = 0;
+
+  err_t err = OK;
+  while (tk_cont(prs.tk)) {
+    tok_t tok = tk_next(prs.tk, &err);
+    if (err != OK) {
+      fprintf(stderr, "tk error: %i\n", err);
+      errcode = -1;
+      goto end;
+    }
+
+    ast_id ast = prs_parse(&prs, &err, tok);
+    if (err != OK) {
+      fprintf(stderr, "prs error: %i\n", err);
+      errcode = -1;
+      goto end;
+    }
+
+    if (ast.id == AST_NULL.id) continue;
+    printf(">");
+    ast_print_id(&prs, stdout, ast);
+    printf("\n");
+    printf(">");
+    cg_t cg = cg_create(&prs, stdout);
+    cg_emit_id(&cg, ast, &err);
+    if (err != OK) {
+      fprintf(stderr, "cg error: %i\n", err);
+      errcode = -1;
+      goto end;
+    }
+    printf("\n");
+  }
+
+end:
+  ast_pool_free(&pool);
+  intern_free(&intern);
+  free(buf);
+  return errcode;
+}
+
+///////////////////////////////////////
+// Transpile
+//
+
+// TODO(windows): POSIX specific import. Used for mmap
+#include <sys/mman.h>
+
+// transpile lisp->C
+// read the file at infp and output to the file at outfp.
+int transpile(const char *restrict infp, const char *restrict outfp) {
+  FILE *in= fopen(infp, "r");
+  if (ferror(in)) {
+    fprintf(stderr, "failed to fopen(%s), ferror(in) = %i\n", infp, ferror(in));
+    return -1;
+  }
+
+  fseek(in, 0, SEEK_END);
+  long buflen = ftell(in);
+  fseek(in, 0, SEEK_SET);
+
+  const char *buf = mmap(NULL, buflen, PROT_READ, MAP_PRIVATE, fileno(in), 0);
+  fclose(in);
+  
+  FILE *out = fopen(outfp, "w");
+  if (ferror(out)) {
+    fprintf(stderr, "failed to fopen(%s), ferror(in) = %i\n", outfp, ferror(out));
+    return -1;
+  }
+
+  tk_t tk = tk_create(buf);
+  ast_pool_t pool = ast_pool_new(1<<12);
+  intern_t intern = intern_new(9);
+  prs_t prs = prs_create(&tk, &pool, &intern);
+  err_t err = OK;
+  int errcode = 0;
+
+  fprintf(out, "#include <stdio.h>\n");
+  fprintf(out, "int main() {");
+
+  while (tk_cont(&tk)) {
+    tok_t tok = tk_next(prs.tk, &err);
+    if (err != OK) {
+      fprintf(stderr, "tk error: %i\n", err);
+      errcode = -1;
+      goto end;
+    }
+
+    printf(">");
+    ast_id ast = prs_parse(&prs, &err, tok);
+    if (err != OK) {
+      fprintf(stderr, "prs error: %i\n", err);
+      errcode = -1;
+      goto end;
+    }
+    if (ast.id == AST_NULL.id) continue;
+    ast_print_id(&prs, stdout, ast);
+    printf("\n");
+
+    cg_t cg = cg_create(&prs, out);
+    cg_emit_id(&cg, ast, &err);
+    if (err != OK) {
+      fprintf(stderr, "cg error: %i\n", err);
+      errcode = -1;
+      goto end;
+    }
+  }
+
+  fprintf(out, "}");
+
+end:
+  munmap((void *)buf, buflen);
+  intern_free(&intern);
+  ast_pool_free(&pool);
+  return errcode;
+}
+
+///////////////////////////////////////
+// Main
+//
+#if defined MODE_REPL
+
+int main() {
+  return repl();
+}
+
+///////////////////////////////////////
 // Test
 //
+#elif defined MODE_TEST
+
+void test_arrlist();
+void test_intern();
+void test_ast_pool();
+
+// TODO(windows): POSIX specific import. Used for getpid
+#include <unistd.h>
+
+// run testing framework
+int main() {
+  printf("pid = %i\n", getpid());
+
+  printf("test_arrlist\n");
+  test_arrlist();
+  printf("test_intern\n");
+  test_intern();
+  printf("test_ast_pool\n");
+  test_ast_pool();
+
+  printf("done\n");
+  return 0;
+}
 
 void test_arrlist() {
   size_t len = 0;
@@ -1020,155 +1177,95 @@ void test_ast_pool() {
   ast_pool_free(&pool);
 }
 
-#include <unistd.h>
+///////////////////////////////////////
+// Build
+//
+#elif defined MODE_BUILD
 
-void test() {
-  printf("pid = %i\n", getpid());
-
-  printf("test_arrlist\n");
-  test_arrlist();
-  printf("test_intern\n");
-  test_intern();
-  printf("test_ast_pool\n");
-  test_ast_pool();
-
-  printf("done\n");
+void help(FILE *out) {
+  fprintf(out, "Builds and run oclisp.c with various flags.\n");
+  fprintf(out, "Build artifacts are stored in `$PWD/build/`.\n");
+  fprintf(out, "<ARGS> are forwarded to the called processes.\n");
+  fprintf(out, "\n");
+  fprintf(out, "Usage: ./oclisp.c <run|build|test|help> <ARGS>...\n");
+  fprintf(out, "    run    run in debug (sanitizers+debug symbols)\n");
+  fprintf(out, "    build  build in release\n");
+  fprintf(out, "    test   run tests in debug (sanitizers+debug symbols)\n");
+  fprintf(out, "    help   print this text\n");
 }
 
-///////////////////////////////////////
-// Repl
-//
-
-int repl() {
-  printf("> ");
-  if (fflush(stdin) != 0) {
-    fprintf(stderr, "failed to fflush(stdin). ferror(stdin) = %i\n", ferror(stdin));
-    return -1;
-  }
+// execute the systems C compiler with the given input and flags and return the error code it produced.
+// outputs the binary to ./build/oclisp
+int cc(char *infp, char *outfp, const char *flags) {
   
-  char * buf = NULL;
-  size_t cap = 0;
-  ssize_t buf_len = getline(&buf, &cap, stdin);
-  if (buf_len < 0) {
-    fprintf(stderr, "failed to getline(..., stdin). ferror(stdin) = %i\n", ferror(stdin));
-    return -1;
-  }
+  const char *fmt = "gcc \"%s\" -o %s %s";
+  size_t buflen = snprintf(NULL, 0, fmt, infp, outfp, flags) + 1;
+  char buf[buflen];
+  snprintf(buf, buflen, fmt, infp, outfp, flags);
 
-  printf("got:%s\n", buf);
-
-  tk_t tk = tk_create(buf);
-  ast_pool_t pool = ast_pool_new(1<<12);
-  intern_t intern = intern_new(9);
-  prs_t prs = prs_create(&tk, &pool, &intern);
-  int errcode = 0;
-
-  err_t err = OK;
-  while (tk_cont(prs.tk)) {
-    tok_t tok = tk_next(prs.tk, &err);
-    if (err != OK) {
-      fprintf(stderr, "tk error: %i\n", err);
-      errcode = -1;
-      goto end;
-    }
-
-    ast_id ast = prs_parse(&prs, &err, tok);
-    if (err != OK) {
-      fprintf(stderr, "prs error: %i\n", err);
-      errcode = -1;
-      goto end;
-    }
-
-    if (ast.id == AST_NULL.id) continue;
-    printf(">");
-    ast_print_id(&prs, stdout, ast);
-    printf("\n");
-    printf(">");
-    cg_t cg = cg_create(&prs, stdout);
-    cg_emit_id(&cg, ast, &err);
-    if (err != OK) {
-      fprintf(stderr, "cg error: %i\n", err);
-      goto end;
-    }
-    printf("\n");
-  }
-
-end:
-  ast_pool_free(&pool);
-  intern_free(&intern);
-  free(buf);
-  return errcode;
+  printf("%s\n", buf);
+  return system(buf);
 }
 
-///////////////////////////////////////
-// Main
-//
+int exec(char *command, int argc, char *argv[]) {
+  size_t buflen = strlen(command) + 1;
+  for (size_t i = 0; i < argc; i++) buflen += strlen(argv[i]) + 1;
+  char buf[buflen];
 
-#include <sys/mman.h>
+  char *end = buf;
+  for (size_t j = 0; command[j] != '\0'; j++) *end++ = command[j];
+  for (size_t i = 0; i < argc; i++) {
+    *end++ = ' ';
+    for (size_t j = 0; argv[i][j] != '\0'; j++) *end++ = argv[i][j];
+  }
+
+  buf[buflen - 1] = '\0';
+
+  printf("%s\n", buf);
+  return system(buf);
+}
 
 int main(int argc, char *argv[]) {
-  argc--; // first argument is always the file name.
-  if (argc-- == 0) { fprintf(stderr, "not enough arguments\n"); return -1; }
-  char *infp = argv[1];
-  if (argc-- == 0) { fprintf(stderr, "not enough arguments\n"); return -1; }
-  char *outfp = argv[2];
-
-  FILE *in= fopen(infp, "r");
-  if (ferror(in)) {
-    fprintf(stderr, "failed to fopen(%s), ferror(in) = %i\n", infp, ferror(in));
+  if (argc < 3) {
+    fprintf(stderr, "not enough arguments.\n");
+    help(stderr);
     return -1;
   }
 
-  fseek(in, 0, SEEK_END);
-  long buflen = ftell(in);
-  fseek(in, 0, SEEK_SET);
+  char *name = (argc--, *argv++);
+  char *in = (argc--, *argv++);
+  char *command = (argc--, *argv++);
 
-  const char *buf = mmap(NULL, buflen, PROT_READ, MAP_PRIVATE, fileno(in), 0);
-  fclose(in);
-  
-  FILE *out = fopen(outfp, "w");
-  if (ferror(out)) {
-    fprintf(stderr, "failed to fopen(%s), ferror(in) = %i\n", outfp, ferror(out));
+  if (!strcmp(command, "run")) {
+    int errcode = cc(in, "./build/oclisp", "-DMODE_REPL -g -fsanitize=address -fsanitize=undefined -fsanitize=leak");
+    if (errcode != 0) return errcode;
+    return exec("./build/oclisp", argc, argv);
+  } else if (!strcmp(command, "build")) {
+    return cc(in, "./build/oclisp", "-DMODE_REPL");
+  } else if (!strcmp(command, "test")) {
+    int errcode = cc(in, "./build/test", "-DMODE_TEST -g -fsanitize=address -fsanitize=undefined -fsanitize=leak");
+    if (errcode != 0) return errcode;
+    return exec("./build/test", argc, argv);
+  } else if (!strcmp(command, "help")) {
+    help(stdout);
+  } else {
+    fprintf(stderr, "unknown command %s\n", command);
+    help(stderr);
     return -1;
   }
-
-  tk_t tk = tk_create(buf);
-  ast_pool_t pool = ast_pool_new(1<<12);
-  intern_t intern = intern_new(9);
-  prs_t prs = prs_create(&tk, &pool, &intern);
-  err_t err = OK;
-
-  fprintf(out, "#include <stdio.h>\n");
-  fprintf(out, "int main() {");
-
-  while (tk_cont(&tk)) {
-    tok_t tok = tk_next(prs.tk, &err);
-    if (err != OK) {
-      fprintf(stderr, "tk error: %i\n", err);
-      goto end;
-    }
-
-    printf(">");
-    ast_id ast = prs_parse(&prs, &err, tok);
-    if (err != OK) {
-      fprintf(stderr, "prs error: %i\n", err);
-      goto end;
-    }
-    if (ast.id == AST_NULL.id) continue;
-    ast_print_id(&prs, stdout, ast);
-    printf("\n");
-
-    cg_t cg = cg_create(&prs, out);
-    cg_emit_id(&cg, ast, &err);
-    if (err != OK) {
-      fprintf(stderr, "cg error: %i\n", err);
-      goto end;
-    }
-  }
-
-  fprintf(out, "}");
-
-end:
-  munmap((void *)buf, buflen);
-  intern_free(&intern);
-  ast_pool_free(&pool);
 }
+
+///////////////////////////////////////
+// Invalid Mode
+//
+#else
+int main() {
+  printf("Invalid build mode. Compile with -D<MODE>\n");
+  printf("<MODE> is one of:\n");
+  printf("   MODE_BUILD   Self-building helper script\n");
+  printf("   MODE_REPL    Interactive REPL\n");
+  printf("   MODE_TEST    Testing framework\n");
+  printf("Any other option for mode compiles a binary that prints this message.\n");
+  return -1;
+}
+#endif
