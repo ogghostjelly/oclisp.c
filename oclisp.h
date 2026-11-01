@@ -18,7 +18,6 @@ typedef enum Error {
   ERR_INVALID_RESERVED_KWD,
   ERR_ARITY_MISMATCH,
   ERR_TYPE_MISMATCH,
-  ERR_STMT_IN_EXPR,
 } err_t;
 
 ///////////////////////////////////////////
@@ -239,6 +238,8 @@ typedef struct Codegen {
   prs_t *prs;
   FILE *out;
   bool runtime;
+  // if an error occured, this ast caused it
+  ast_t culprit;
 } cg_t;
 
 cg_t cg_create(prs_t *prs, FILE *out);

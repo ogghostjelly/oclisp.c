@@ -36,6 +36,9 @@ bool tk_cont(tk_t *tk) {
 tok_t str_tok(tok_type_t type, uint32_t len, uint32_t off) {
   return (tok_t){type, len, off};
 }
+tok_t tok(tok_type_t type, uint32_t off) {
+  return (tok_t){type, 0, off};
+}
 
 // Returns the next token. Call tk_cont first and do not call this if tk_cont is false.
 tok_t tk_next(tk_t *tk, err_t *err) {
@@ -45,20 +48,20 @@ tok_t tk_next(tk_t *tk, err_t *err) {
   size_t o;
   
   switch (c = tk->inp[o = tk->off++]) {
-  case '\'': return (tok_t){TK_QUOTE};
-  case '`': return (tok_t){TK_QUASIQUOTE};
+  case '\'': return tok(TK_QUOTE, o);
+  case '`': return tok(TK_QUASIQUOTE, o);
   case ',': if (tk->inp[tk->off] == '@' && (tk->off++, 1))
-      { return (tok_t){TK_SPLICE_UNQUOTE}; }
+      { return tok(TK_SPLICE_UNQUOTE, o); }
     else
-      { return (tok_t){TK_UNQUOTE}; }
-  case '(': return (tok_t){TK_LPAREN};
-  case ')': return (tok_t){TK_RPAREN};
-  case '[': return (tok_t){TK_LBRACK};
-  case ']': return (tok_t){TK_RBRACK};
-  case '{': return (tok_t){TK_LCURLY};
-  case '}': return (tok_t){TK_RCURLY};
-  case '#': return (tok_t){TK_COMPTIME};
-  case '@': return (tok_t){TK_RUNTIME};
+      { return tok(TK_UNQUOTE, o); }
+  case '(': return tok(TK_LPAREN, o);
+  case ')': return tok(TK_RPAREN, o);
+  case '[': return tok(TK_LBRACK, o);
+  case ']': return tok(TK_RBRACK, o);
+  case '{': return tok(TK_LCURLY, o);
+  case '}': return tok(TK_RCURLY, o);
+  case '#': return tok(TK_COMPTIME, o);
+  case '@': return tok(TK_RUNTIME, o);
   case '"': {
     size_t len = 0;
     // skip until end of string
@@ -587,7 +590,7 @@ void ast_print(prs_t *prs, FILE *out, ast_t ast) {
 //
 
 cg_t cg_create(prs_t *prs, FILE *out) {
-  return (cg_t){prs, out, true};
+  return (cg_t){prs, out, true, (ast_t){-1, -1, -1}};
 }
 
 void cgprint_begin(cg_t *cg) { if (cg->runtime) fprintf(cg->out, "printf(\""); }
@@ -874,8 +877,17 @@ void cg_emit_id(cg_t *cg, ast_id id, err_t *err) {
   cg_emit(cg, ast_pool_get(cg->prs->pool, id), err);
 }
 
+void cg_emit_inner(cg_t *cg, ast_t ast, err_t *err);
+
 // Convert an oclisp AST into C code.
 void cg_emit(cg_t *cg, ast_t ast, err_t *err) {
+  cg_emit_inner(cg, ast, err);
+  if (*err != OK && cg->culprit.tag == -1) {
+    cg->culprit = ast;
+  }
+}
+
+void cg_emit_inner(cg_t *cg, ast_t ast, err_t *err) {
   switch (ast.tag) {
   case AST_SHORTCOMPOUND:
   case AST_COMPOUND:
@@ -884,10 +896,9 @@ void cg_emit(cg_t *cg, ast_t ast, err_t *err) {
   case AST_SHORTLIST:
   case AST_LIST: {
     ast_lsiter_t iter = ast_lsiter_new(cg->prs->pool, ast);
-    // empty list is short for NULL
-    if (!ast_lsiter_cont(&iter)) {
-      cgprint(cg, "NULL"); return;
-    }
+    // empty list emits nothing.
+    // (for () (< i 10) (++ i)) will compile to for (; i < 10; i++) {}
+    if (!ast_lsiter_cont(&iter)) { return; }
 
     ast_t fst = ast_pool_get(cg->prs->pool, ast_lsiter_next(&iter));    
     if (fst.tag == AST_SYMBOL && fst.data.extra < INTERN_KEYWORD_COUNT) {
@@ -936,6 +947,51 @@ void cg_emit(cg_t *cg, ast_t ast, err_t *err) {
 // Repl
 //
 
+// report error
+void rerror(tk_t *tk, size_t off, err_t err) {
+  if (off > 0) off--;
+  
+  // print the error message
+  switch (err) {
+  case OK: fprintf(stderr, "ok"); break;
+  case EMPTY: fprintf(stderr, "unexpected eof (this is a bug, please report)"); break;
+  case ERR_UNCLOSED_QUOTE: fprintf(stderr, "unclosed string expected \""); break;
+  case ERR_UNCLOSED_LPAREN: fprintf(stderr, "unclosed ( expected )"); break;
+  case ERR_UNCLOSED_LBRACK: fprintf(stderr, "unclosed [ expected ]"); break;
+  case ERR_UNCLOSED_LCURLY: fprintf(stderr, "unclosed { expected }"); break;
+  case ERR_UNOPENED_RPAREN: fprintf(stderr, "unopened )"); break;
+  case ERR_UNOPENED_RBRACK: fprintf(stderr, "unopened ]"); break;
+  case ERR_UNOPENED_RCURLY: fprintf(stderr, "unopened }"); break;
+  case ERR_EXPECTED_SHORTHAND_VALUE: fprintf(stderr, "expected value"); break;
+  case ERR_INVALID_RESERVED_KWD: fprintf(stderr, "invalid use of reserved keyword"); break;
+  case ERR_ARITY_MISMATCH: fprintf(stderr, "arity mismatch"); break;
+  case ERR_TYPE_MISMATCH: fprintf(stderr, "type mismatch"); break;
+  }
+
+  // print line/col
+  size_t line = 1, col = 1;
+  for (size_t i = 0; i < off; i++) {
+    if (tk->inp[i] == '\n') (line++, col = 0);
+    else col++;
+  }
+  fprintf(stderr, " at %lu:%lu", line, col);
+  fprintf(stderr, "\n");
+  
+  // print the line of the error
+  size_t begin = off;
+  while (begin > 0 && tk->inp[begin-1] != '\n') begin--;
+  size_t end = off;
+  while (tk->inp[end] != '\0' && tk->inp[end] != '\n') end++;
+
+  for (size_t i = begin; i < end; i++) fprintf(stderr, "%c", tk->inp[i]);
+  fprintf(stderr, "\n");
+  for (size_t i = begin; i <= end; i++) {
+    if (i == off) fprintf(stderr, "^");
+    else fprintf(stderr, " ");
+  }
+  fprintf(stderr, "\n");
+}
+
 // read-eval-print loop
 int repl() {
   printf("> ");
@@ -952,8 +1008,6 @@ int repl() {
     return -1;
   }
 
-  printf("got:%s\n", buf);
-
   tk_t tk = tk_create(buf);
   ast_pool_t pool = ast_pool_new(1<<12);
   intern_t intern = intern_new(9);
@@ -964,14 +1018,16 @@ int repl() {
   while (tk_cont(prs.tk)) {
     tok_t tok = tk_next(prs.tk, &err);
     if (err != OK) {
-      fprintf(stderr, "tk error: %i\n", err);
+      fprintf(stderr, "parse error: ");
+      rerror(&tk, tk.off, err);
       errcode = -1;
       goto end;
     }
 
     ast_id ast = prs_parse(&prs, &err, tok);
     if (err != OK) {
-      fprintf(stderr, "prs error: %i\n", err);
+      fprintf(stderr, "parse error: ");
+      rerror(&tk, tk.off, err);
       errcode = -1;
       goto end;
     }
@@ -984,7 +1040,8 @@ int repl() {
     cg_t cg = cg_create(&prs, stdout);
     cg_emit_id(&cg, ast, &err);
     if (err != OK) {
-      fprintf(stderr, "cg error: %i\n", err);
+      fprintf(stderr, "compile error: ");
+      rerror(&tk, cg.culprit.off+1, err);
       errcode = -1;
       goto end;
     }
