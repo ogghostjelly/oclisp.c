@@ -7,15 +7,74 @@ chmod +x ./build/build
 exit 0
 #endif
 
-#include "oclisp.h"
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <ctype.h>
 #include <string.h>
 #include <assert.h>
 #include <stdarg.h>
 
+typedef enum Error {
+  OK,
+  EMPTY,
+  ERR_UNCLOSED_QUOTE,
+  ERR_UNCLOSED_LPAREN,
+  ERR_UNCLOSED_LBRACK,
+  ERR_UNCLOSED_LCURLY,
+  ERR_UNOPENED_RPAREN,
+  ERR_UNOPENED_RBRACK,
+  ERR_UNOPENED_RCURLY,
+  ERR_EXPECTED_SHORTHAND_VALUE,
+  ERR_INVALID_RESERVED_KWD,
+  ERR_ARITY_MISMATCH,
+  ERR_TYPE_MISMATCH,
+} err_t;
+
 /////////////////////////////////////////////
 // Tokenizer
 // 
+
+// the type of a token.
+typedef enum TokenType {
+  TK_LPAREN,         // (
+  TK_RPAREN,         // )
+  TK_LBRACK,         // [
+  TK_RBRACK,         // ]
+  TK_LCURLY,         // {
+  TK_RCURLY,         // }
+  TK_QUOTE,          // '
+  TK_QUASIQUOTE,     // `
+  TK_UNQUOTE,        // ,
+  TK_SPLICE_UNQUOTE, // ,@
+  TK_HASH,           // #
+  TK_UNDERSCORE,     // _
+  TK_AT,             // @
+  TK_STRING,         // ""
+  TK_SYMBOL,         // abc
+  TK_NUMBER,         // 12.34
+  TK_COMMENT,        // ; comment
+} tok_type_t;
+
+typedef struct Token {
+  tok_type_t type;
+  uint32_t off;
+  // used by TK_STRING, TK_SYM_OR_NUM, and TK_COMMENT
+  uint32_t len;
+} tok_t;
+
+// tokenizer
+typedef struct Tokenizer {
+  // input buffer
+  const char *inp;
+  // current offset position into input buffer
+  size_t off;
+} tk_t;
+
+tk_t tk_create(const char *inp);
+bool tk_cont(tk_t *tk);
+tok_t tk_next(tk_t *tk, err_t *err);
 
 // create a tokenizer
 tk_t tk_create(const char *inp) {
@@ -33,11 +92,8 @@ bool tk_cont(tk_t *tk) {
 // TK_STRING len is the length of the unescaped part of the string between the quotes
 // TK_SYM_OR_NUM len is the length of the symbol or the length of the number as a string
 // TK_COMMENT len is the length of the comment after the ';' character
-tok_t str_tok(tok_type_t type, uint32_t len, uint32_t off) {
-  return (tok_t){type, len, off};
-}
-tok_t tok(tok_type_t type, uint32_t off) {
-  return (tok_t){type, 0, off};
+tok_t str_tok(tok_type_t type, uint32_t off, uint32_t len) {
+  return (tok_t){type, off, len};
 }
 
 // Returns the next token. Call tk_cont first and do not call this if tk_cont is false.
@@ -48,20 +104,21 @@ tok_t tk_next(tk_t *tk, err_t *err) {
   size_t o;
   
   switch (c = tk->inp[o = tk->off++]) {
-  case '\'': return tok(TK_QUOTE, o);
-  case '`': return tok(TK_QUASIQUOTE, o);
+  case '\'': return (tok_t){TK_QUOTE, o};
+  case '`': return (tok_t){TK_QUASIQUOTE, o};
   case ',': if (tk->inp[tk->off] == '@' && (tk->off++, 1))
-      { return tok(TK_SPLICE_UNQUOTE, o); }
+      { return (tok_t){TK_SPLICE_UNQUOTE, o}; }
     else
-      { return tok(TK_UNQUOTE, o); }
-  case '(': return tok(TK_LPAREN, o);
-  case ')': return tok(TK_RPAREN, o);
-  case '[': return tok(TK_LBRACK, o);
-  case ']': return tok(TK_RBRACK, o);
-  case '{': return tok(TK_LCURLY, o);
-  case '}': return tok(TK_RCURLY, o);
-  case '#': return tok(TK_COMPTIME, o);
-  case '@': return tok(TK_RUNTIME, o);
+      { return (tok_t){TK_UNQUOTE, o}; }
+  case '(': return (tok_t){TK_LPAREN, o};
+  case ')': return (tok_t){TK_RPAREN, o};
+  case '[': return (tok_t){TK_LBRACK, o};
+  case ']': return (tok_t){TK_RBRACK, o};
+  case '{': return (tok_t){TK_LCURLY, o};
+  case '}': return (tok_t){TK_RCURLY, o};
+  case '#': return (tok_t){TK_HASH, o};
+  case '_': return (tok_t){TK_UNDERSCORE, o};
+  case '@': return (tok_t){TK_AT, o};
   case '"': {
     size_t len = 0;
     // skip until end of string
@@ -74,13 +131,13 @@ tok_t tk_next(tk_t *tk, err_t *err) {
     }
     // hit eof? error!
     if (tk->inp[tk->off++] == '\0') *err = ERR_UNCLOSED_QUOTE;
-    return str_tok(TK_STRING, len, o+1);
+    return str_tok(TK_STRING, o+1, len);
   }
   case ';': {
     size_t len = 0;
     // skip until newline
     while (tk->inp[tk->off] != '\0' && tk->inp[tk->off] != '\n') (tk->off++, len++);
-    return str_tok(TK_COMMENT, len, o+1);
+    return str_tok(TK_COMMENT, o+1, len);
   }
   default: {
     size_t len = 1;
@@ -89,7 +146,7 @@ tok_t tk_next(tk_t *tk, err_t *err) {
            && !isspace(tk->inp[tk->off])
            && !strchr("'`,()[]{}#@\"", tk->inp[tk->off]))
       (tk->off++, len++);
-    return str_tok(isdigit(c) ? TK_NUMBER : TK_SYMBOL, len, o);
+    return str_tok(isdigit(c) ? TK_NUMBER : TK_SYMBOL, o, len);
   }
   }
 }
@@ -98,12 +155,23 @@ tok_t tk_next(tk_t *tk, err_t *err) {
 // Array List
 // 
 
+// a reallocating contiguous array.
+// the size of the array is not stored, keep it out-of-band somewhere.
+typedef struct ArrayList {
+  size_t elsize;
+  size_t cap;
+  void *ptr;
+} arrlist_t;
+
+// create a new array list.
 arrlist_t arrlist_new(size_t cap, size_t elsize) {
   assert(cap && "capacity must not be zero");
   void *ptr = calloc(cap, elsize);
   return (arrlist_t){elsize, cap, ptr};
 }
 
+// insert a new element at index len.
+// len should be incremented outside of this function.
 void *arrlist_insert(arrlist_t *list, size_t len, void *src) {
   if (len == list->cap) {
     list->ptr = realloc(list->ptr, (list->cap *= 2) * list->elsize);
@@ -113,6 +181,7 @@ void *arrlist_insert(arrlist_t *list, size_t len, void *src) {
   return dest;
 }
 
+// free the array list.
 void arrlist_free(arrlist_t *list) {
   free(list->ptr);
 }
@@ -120,6 +189,78 @@ void arrlist_free(arrlist_t *list) {
 ////////////////////////////////////////
 // String Interner
 // 
+
+
+// a string interner using a hashset data-structure.
+// uses fnv1a + fibonacci hashing
+typedef struct Intern {
+  // actual capacity is 2**cap_p2 or 1<<cap_p2
+  // modulo can now be n&(cap_p2-1) instead of a division.
+  size_t cap_p2;
+  uint32_t *ids;
+  size_t entries_len;
+  arrlist_t entries;
+} intern_t;
+
+typedef struct InternEntry {
+  const char *key;
+  size_t len;
+} intern_entry_t;
+
+typedef enum InternKeywords {
+  INTERN_ADD,            // +
+  INTERN_ADD_ASSIGN,     // +=
+  INTERN_SUB,            // -
+  INTERN_SUB_ASSIGN,     // -=
+  INTERN_DIV,            // /
+  INTERN_DIV_ASSIGN,     // /=
+  INTERN_MUL,            // *
+  INTERN_MUL_ASSIGN,     // *=
+  INTERN_MOD,            // %
+  INTERN_MOD_ASSIGN,     // %=
+  INTERN_BITAND,         // &
+  INTERN_BITAND_ASSIGN,  // &=
+  INTERN_BITOR,          // |
+  INTERN_BITOR_ASSIGN,   // |=
+  INTERN_XOR,            // ^
+  INTERN_XOR_ASSIGN,     // ^=
+  INTERN_INC,            // ++
+  INTERN_DEC,            // --
+  INTERN_SHL,            // <<
+  INTERN_SHL_ASSIGN,     // <<=
+  INTERN_SHR,            // >>
+  INTERN_SHR_ASSIGN,     // >>=
+  INTERN_EQL,            // =
+  INTERN_NEQ,            // !=
+  INTERN_GT,             // >
+  INTERN_GTE,            // >=
+  INTERN_LT,             // <
+  INTERN_LTE,            // <=
+  INTERN_AND,            // and
+  INTERN_OR,             // or
+  INTERN_DEF,            // define
+  INTERN_FN,             // fn
+  INTERN_IF,             // if
+  INTERN_FOR,            // for
+  INTERN_WHILE,          // while
+  INTERN_CONTINUE,       // continue
+  INTERN_BREAK,          // break
+  INTERN_RETURN,         // return
+  INTERN_QUOTE,          // quote
+  INTERN_QUASIQUOTE,     // quasiquote
+  INTERN_UNQUOTE,        // unquote
+  INTERN_SPLICE_UNQUOTE, // splice-unquote
+  INTERN_RUNTIME,        // runtime
+  INTERN_COMPTIME,       // comptime
+  INTERN_UNDERSCORE,     // _
+  INTERN_KEYWORD_COUNT,
+} intern_kwd_t;
+
+intern_t intern_new(size_t cap_p2);
+void intern_free(intern_t *intern);
+const char *intern_reserved(intern_kwd_t kwd);
+intern_entry_t *intern_get(intern_t *intern, uint32_t id);
+uint32_t intern_insert(intern_t *intern, const char *key, size_t len);
 
 // fnv1a hash function
 uint32_t fnv1a(const char *data, size_t size) {
@@ -184,7 +325,6 @@ uint32_t intern_insert_rehash(intern_t *intern, const char *key, size_t len, uin
 
   // try insert, if hash collision, try again at different spot (quadratic probing).
   // if exceed 3 tries, then resize the map, and try again
-  // see intern_buck_try_probe
   while (true) {
     uint32_t origidx = hash >> (32-intern->cap_p2);
     
@@ -289,6 +429,61 @@ const char *intern_reserved(intern_kwd_t kwd) {
 ////////////////////////////////////////
 // AST
 // 
+
+// a unique identifying index into an ast_pool_t
+typedef struct AstId { uint32_t id; } ast_id;
+
+// the type of an ast node.
+typedef enum AstType {
+  // note: the order of these fields matter
+  // type - 1 is used to convert it into a shortlist
+  // type > AST_LIST is used to check if its not a list
+  // !(type & 1) is used to check if its a shortlist (is even)
+  AST_SHORTCOMPOUND,
+  AST_COMPOUND,
+  AST_SHORTLIST,
+  AST_LIST,
+
+  AST_STRING,
+  AST_SYMBOL,
+  AST_NUMBER,
+} ast_type_t;
+
+// an SOA pool of ast nodes.
+typedef struct AstPool {
+  uint32_t asts;
+  arrlist_t tag;   // list of ast_type_t
+  arrlist_t off;   // list of uint32_t
+  arrlist_t extra; // list of uint32_t
+
+  uint32_t lists;
+  arrlist_t list_value; // list of ast_id
+  arrlist_t list_next;  // list of ast_id
+} ast_pool_t;
+
+// associated data of an ast node.
+// data stores something different depending on the type of the ast node.
+typedef union AstData {
+  uint32_t extra;
+  struct {
+    ast_id value;
+    ast_id next;
+  } list;
+} ast_data_t;
+
+// an ast node
+typedef struct Ast {
+  ast_type_t tag;  // type of this node.
+  uint32_t off;    // location, offset into file
+  ast_data_t data; // data about this node.
+} ast_t;
+
+#define AST_NULL ((ast_id){-1})
+
+ast_pool_t ast_pool_new(size_t cap);
+ast_id ast_pool_add(ast_pool_t *pool, ast_t ast);
+ast_t ast_pool_get(ast_pool_t *pool, ast_id id);
+void ast_pool_free(ast_pool_t *pool);
 
 // create a pool of ast objects.
 // call ast_pool_free to free its memory.
@@ -409,6 +604,15 @@ ast_id ast_lsiter_next(ast_lsiter_t *iter) {
 // Parser
 // 
 
+typedef struct Parser {
+  tk_t *tk;
+  ast_pool_t *pool;
+  intern_t *intern;
+} prs_t;
+
+prs_t prs_create(tk_t *tk, ast_pool_t *pool, intern_t *intern);
+ast_id prs_parse(prs_t *prs, err_t *err, tok_t tok);
+
 // create a parser from a tokenizer and ast pool.
 // the parser will allocate ast nodes in the pool
 // while returning ast_id handles to the nodes it allocs.
@@ -471,12 +675,20 @@ ast_id prs_parse_shorthand(prs_t *prs, err_t *err, tok_t tok, const char *name) 
   return ast_pool_add_list(prs->pool, AST_SHORTLIST, tok.off, symbol, value);
 }
 
-// parse a shorthand with two parameters, used only for comptime e.g #"%i"(+ 1 2)
-ast_id prs_parse_shorthand2(prs_t *prs, err_t *err, tok_t tok, const char *name) {  
-  uint32_t id = intern_insert(prs->intern, name, strlen(name));
+// parse a comptime shorthand, e.g #"%i"(+ 1 2) or _(define (int x) 3)
+// if isfmt is true then we are parsing a #fmt(value) statement.
+ast_id prs_parse_comptime_shrt(prs_t *prs, err_t *err, tok_t tok, bool isfmt) {  
+  uint32_t id = intern_insert(prs->intern, "comptime", strlen("comptime"));
   ast_id symbol = ast_pool_add(prs->pool, (ast_t){AST_SYMBOL, tok.off, id});
-  ast_id fmt = prs_parse_or_eof(prs, err, ERR_EXPECTED_SHORTHAND_VALUE, -1);
-  if (*err != OK) return AST_NULL;
+
+  ast_id fmt;
+  if (isfmt) {
+    fmt = prs_parse_or_eof(prs, err, ERR_EXPECTED_SHORTHAND_VALUE, -1);
+    if (*err != OK) return AST_NULL;
+  } else {
+    fmt = ast_pool_add(prs->pool, (ast_t){AST_SYMBOL, tok.off, INTERN_UNDERSCORE});
+  }
+
   ast_id value = prs_parse_or_eof(prs, err, ERR_EXPECTED_SHORTHAND_VALUE, -1);
   if (*err != OK) return AST_NULL;
 
@@ -501,8 +713,9 @@ ast_id prs_parse(prs_t *prs, err_t *err, tok_t tok) {
     case TK_QUASIQUOTE: return prs_parse_shorthand(prs, err, tok, "quasiquote");
     case TK_UNQUOTE: return prs_parse_shorthand(prs, err, tok, "unquote");
     case TK_SPLICE_UNQUOTE: return prs_parse_shorthand(prs, err, tok, "splice-unquote");
-    case TK_COMPTIME: return prs_parse_shorthand2(prs, err, tok, "comptime");
-    case TK_RUNTIME: return prs_parse_shorthand(prs, err, tok, "runtime");
+    case TK_HASH: return prs_parse_comptime_shrt(prs, err, tok, true);
+    case TK_UNDERSCORE: return prs_parse_comptime_shrt(prs, err, tok, false);
+    case TK_AT: return prs_parse_shorthand(prs, err, tok, "runtime");
     case TK_STRING:
       return ast_pool_add(prs->pool, (ast_t){AST_STRING, tok.off, tok.len});
     case TK_SYMBOL: {
@@ -519,6 +732,9 @@ ast_id prs_parse(prs_t *prs, err_t *err, tok_t tok) {
 ///////////////////////////////////////
 // Print
 // 
+
+void ast_print(prs_t *prs, FILE *out, ast_t ast);
+void ast_print_id(prs_t *prs, FILE *out, ast_id id);
 
 // print a space separated list of ast nodes.
 void ast_print_list(prs_t *prs, FILE *out, ast_t ast) {
@@ -589,6 +805,20 @@ void ast_print(prs_t *prs, FILE *out, ast_t ast) {
 // Codegen
 //
 
+// generates C code from a lisp AST.
+typedef struct Codegen {
+  prs_t *prs;
+  FILE *out;
+  bool runtime;
+  // if an error occured, this ast caused it
+  ast_t culprit;
+} cg_t;
+
+cg_t cg_create(prs_t *prs, FILE *out);
+void cg_emit(cg_t *cg, ast_t ast, err_t *err);
+void cg_emit_id(cg_t *cg, ast_id id, err_t *err);
+
+// create a new codegenerator
 cg_t cg_create(prs_t *prs, FILE *out) {
   return (cg_t){prs, out, true, (ast_t){-1, -1, -1}};
 }
@@ -601,6 +831,8 @@ void cgprint_put(cg_t *cg, char c) {
   fputc(c, cg->out);
 }
 
+// prints C code to the code-generator.
+// changes behaviour depending on whether it is comptime or not.
 void cgprint(cg_t *cg, char const *restrict format, ...) {
   va_list ap;
 
@@ -658,33 +890,38 @@ void cg_emit_join_adv(cg_t *cg, void (*emit)(cg_t *, ast_id, err_t *err), ast_ls
 void cg_emit_join(cg_t *cg, ast_lsiter_t iter, err_t *err, const char *begin, const char *delim, const char *end) {
   cg_emit_join_adv(cg, cg_emit_id, iter, err, 0, -1, false, begin, "", "", delim, end);
 }
+// emit an operator that can take any amount of params, e.g 1+2+3+4+5
 void cg_emit_anyop(cg_t *cg, ast_lsiter_t iter, err_t *err, const char *op) {
   cg_emit_join_adv(cg, cg_emit_id, iter, err, 1, -1, true, "(", "", "", op, ")");
 }
+// emit postfix as a C comma operator, e.g (++ x y) compiles to (x++,y++)
 void cg_emit_postfix(cg_t *cg, ast_lsiter_t iter, err_t *err, const char *op) {
   cg_emit_join_adv(cg, cg_emit_id, iter, err, 1, -1, false, "(", "", op, ", ", ")");
 }
+// emit a binary operation that can take only two params, e.g (x > y)
 void cg_emit_binop(cg_t *cg, ast_lsiter_t iter, err_t *err, const char *op) {
   cg_emit_join_adv(cg, cg_emit_id, iter, err, 2, 2, true, "(", "", "", op, ")");
 }
 
+// emit a type+name pair. e.g `int main` or `void x`
 void cg_emit_tn(cg_t *cg, ast_id id, err_t *err) {
   ast_t ast = ast_pool_get(cg->prs->pool, id);
   if (ast.tag > AST_LIST) { *err = ERR_TYPE_MISMATCH; return; }
   ast_lsiter_t iter = ast_lsiter_new(cg->prs->pool, ast);
   cg_emit_join_adv(cg, cg_emit_id, iter, err, 2, 2, false, "", "", "", " ", "");
 }
-
+// emit the params of a function signature. e.g (int argc, char** argv)
 void cg_emit_params(cg_t *cg, ast_t ast, err_t *err) {
   if (ast.tag > AST_LIST) { *err = ERR_TYPE_MISMATCH; return; }
   ast_lsiter_t iter = ast_lsiter_new(cg->prs->pool, ast);
   cg_emit_join_adv(cg, cg_emit_tn, iter, err, 0, -1, false, "(", "", "", ", ", ")");
 }
-
+// emit a block
 void cg_emit_block(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   cg_emit_join_adv(cg, cg_emit_id, iter, err, 0, -1, false, "{", "", ";", "", "}");
 }
 
+// emit a definiton. e.g `int x = 3`
 void cg_emit_def(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   // lhs
   if (!ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
@@ -699,6 +936,7 @@ void cg_emit_def(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   if (ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
 }
 
+// emit a function. e.g `int main() {}`
 void cg_emit_fn(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   // def
   if (!ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
@@ -713,6 +951,7 @@ void cg_emit_fn(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   cg_emit_block(cg, iter, err);
 }
 
+// emit an if statement. e.g `if (cond) {} else {}`
 void cg_emit_if(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   // cond
   cgprint(cg, "if (");
@@ -734,15 +973,18 @@ void cg_emit_if(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   if (ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
 }
 
+// emit a basic control flow operator, e.g `continue` and `break`
 void cg_emit_cf(cg_t *cg, ast_lsiter_t iter, err_t *err, const char *op) {
   cgprint(cg, "%s", op);
   // eof
   if (ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
 }
 
-void cg_emit_return(cg_t *cg, ast_lsiter_t iter, err_t *err) {
+// emit a control flow operator with one parameter, e.g `return`
+void cg_emit_cf1(cg_t *cg, ast_lsiter_t iter, err_t *err, const char *op) {
   // value
-  cgprint(cg, "return ");
+  cgprint(cg, op);
+  cgprint(cg, " ");
   if (!ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
   cg_emit_id(cg, ast_lsiter_next(&iter), err);
   if (*err != OK) return;
@@ -750,6 +992,7 @@ void cg_emit_return(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   if (ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
 }
 
+// emit a for loop
 void cg_emit_for(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   // init
   cgprint(cg, "for (");
@@ -771,6 +1014,7 @@ void cg_emit_for(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   cg_emit_block(cg, iter, err);
 }
 
+// emit a while loop
 void cg_emit_while(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   // cond
   cgprint(cg, "while (");
@@ -782,6 +1026,7 @@ void cg_emit_while(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   cg_emit_block(cg, iter, err);
 }
 
+// emit a comptime expression with a fmt argument, e.g (comptime "%i" (+ 1 2)) compiles to printf("%i", 1 + 2)
 void cg_emit_comptime(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   if (!ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
   ast_t fmt = ast_pool_get(cg->prs->pool, ast_lsiter_next(&iter));
@@ -806,6 +1051,7 @@ void cg_emit_comptime(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   if (ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
 }
 
+// emit a runtime statement
 void cg_emit_runtime(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   if (!ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
   ast_id value = ast_lsiter_next(&iter);
@@ -860,14 +1106,14 @@ void cg_emit_kwd(cg_t *cg, intern_kwd_t kwd, err_t *err, ast_lsiter_t args) {
   case INTERN_WHILE:          return cg_emit_while(cg, args, err);
   case INTERN_CONTINUE:       return cg_emit_cf(cg, args, err, "continue");
   case INTERN_BREAK:          return cg_emit_cf(cg, args, err, "break");
-  case INTERN_RETURN:         return cg_emit_return(cg, args, err);
+  case INTERN_RETURN:         return cg_emit_cf1(cg, args, err, "return");
   case INTERN_QUOTE:          assert(0 && "reserved kwd"); // TODO
   case INTERN_QUASIQUOTE:     assert(0 && "reserved kwd"); // TODO
   case INTERN_UNQUOTE:        assert(0 && "reserved kwd"); // TODO
   case INTERN_SPLICE_UNQUOTE: assert(0 && "reserved kwd"); // TODO
   case INTERN_RUNTIME:        return cg_emit_runtime(cg, args, err);
   case INTERN_COMPTIME:       return cg_emit_comptime(cg, args, err);
-  case INTERN_UNDERSCORE:     { *err = ERR_INVALID_RESERVED_KWD; return; }
+  case INTERN_UNDERSCORE:     { *err = ERR_INVALID_RESERVED_KWD; return; };
   case INTERN_KEYWORD_COUNT: assert(0 && "invalid kwd");
   }
 }
@@ -900,11 +1146,15 @@ void cg_emit_inner(cg_t *cg, ast_t ast, err_t *err) {
     // (for () (< i 10) (++ i)) will compile to for (; i < 10; i++) {}
     if (!ast_lsiter_cont(&iter)) { return; }
 
+    // if first element in the list is a keyword.
+    // then run the codegen for that keyword
     ast_t fst = ast_pool_get(cg->prs->pool, ast_lsiter_next(&iter));    
     if (fst.tag == AST_SYMBOL && fst.data.extra < INTERN_KEYWORD_COUNT) {
       return cg_emit_kwd(cg, fst.data.extra, err, iter);
     }
 
+    // emit the list as a function call
+    // (a b c) will compile to a(b, c)
     cg_emit(cg, fst, err);
     if (*err != OK) return;
     cg_emit_join(cg, iter, err, "(", ", ", ")");
@@ -912,6 +1162,7 @@ void cg_emit_inner(cg_t *cg, ast_t ast, err_t *err) {
   }
   case AST_SYMBOL: {
     uint32_t id = ast.data.extra;
+    // disallow use of reserved keywords
     if (id < INTERN_KEYWORD_COUNT) {
       *err = ERR_INVALID_RESERVED_KWD;
       return;
