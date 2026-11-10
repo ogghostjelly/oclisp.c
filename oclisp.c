@@ -1,7 +1,7 @@
 #if 0
 set -e
 mkdir -p ./build
-/bin/env gcc -DMODE_BUILD "$0" -o ./build/build
+cc -xc -DMODE_BUILD "$0" -o ./build/build
 chmod +x ./build/build
 ./build/build "$0" $@
 exit 0
@@ -15,6 +15,11 @@ exit 0
 #include <string.h>
 #include <assert.h>
 #include <stdarg.h>
+// TODO(windows): Posix specific, used for getpid and fork/exec
+#include <unistd.h>
+#include <sys/mman.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 
 typedef enum Error {
   OK,
@@ -48,19 +53,18 @@ typedef enum TokenType {
   TK_QUASIQUOTE,     // `
   TK_UNQUOTE,        // ,
   TK_SPLICE_UNQUOTE, // ,@
-  TK_HASH,           // #
-  TK_UNDERSCORE,     // _
-  TK_AT,             // @
+  TK_COMPTIME,       // $
+  TK_RUNTIME,        // @
   TK_STRING,         // ""
   TK_SYMBOL,         // abc
   TK_NUMBER,         // 12.34
-  TK_COMMENT,        // ; comment
+  TK_MACRO,          // #include <stdio.h>
 } tok_type_t;
 
 typedef struct Token {
   tok_type_t type;
   uint32_t off;
-  // used by TK_STRING, TK_SYM_OR_NUM, and TK_COMMENT
+  // used by multi-character tokens, like TK_STRING
   uint32_t len;
 } tok_t;
 
@@ -84,14 +88,17 @@ tk_t tk_create(const char *inp) {
 // skips whitespace and returns if EOF has been reached.
 // call before tk_next
 bool tk_cont(tk_t *tk) {
-  while (tk->inp[tk->off] != '\0' && isspace(tk->inp[tk->off])) tk->off++;
+  while (tk->inp[tk->off] == ';' || isspace(tk->inp[tk->off])) {
+    if (tk->inp[tk->off] == ';') while (tk->inp[tk->off] != '\0' && tk->inp[tk->off] != '\n') tk->off++;
+    while (tk->inp[tk->off] != '\0' && isspace(tk->inp[tk->off])) tk->off++;
+  }
   return tk->inp[tk->off] != '\0';
 }
 
-// create a string-like token, used for TK_STRING, TK_SYM_OR_NUM, TK_COMMENT
+// create a string-like token, used for TK_STRING, TK_SYMBOL, TK_NUMBER, TK_MACRO
 // TK_STRING len is the length of the unescaped part of the string between the quotes
-// TK_SYM_OR_NUM len is the length of the symbol or the length of the number as a string
-// TK_COMMENT len is the length of the comment after the ';' character
+// TK_SYMBOL and TK_NUMBER len is the length of the symbol or the length of the number as a string
+// TK_MACRO len is the length of the macro invocation including the '#' character
 tok_t str_tok(tok_type_t type, uint32_t off, uint32_t len) {
   return (tok_t){type, off, len};
 }
@@ -116,9 +123,8 @@ tok_t tk_next(tk_t *tk, err_t *err) {
   case ']': return (tok_t){TK_RBRACK, o};
   case '{': return (tok_t){TK_LCURLY, o};
   case '}': return (tok_t){TK_RCURLY, o};
-  case '#': return (tok_t){TK_HASH, o};
-  case '_': return (tok_t){TK_UNDERSCORE, o};
-  case '@': return (tok_t){TK_AT, o};
+  case '$': return (tok_t){TK_COMPTIME, o};
+  case '@': return (tok_t){TK_RUNTIME, o};
   case '"': {
     size_t len = 0;
     // skip until end of string
@@ -133,18 +139,20 @@ tok_t tk_next(tk_t *tk, err_t *err) {
     if (tk->inp[tk->off++] == '\0') *err = ERR_UNCLOSED_QUOTE;
     return str_tok(TK_STRING, o+1, len);
   }
-  case ';': {
-    size_t len = 0;
+  case '#': {
+    size_t len = 1;
     // skip until newline
     while (tk->inp[tk->off] != '\0' && tk->inp[tk->off] != '\n') (tk->off++, len++);
-    return str_tok(TK_COMMENT, o+1, len);
+    // including newline
+    if (tk->inp[tk->off] == '\n') (tk->off++, len++);
+    return str_tok(TK_MACRO, o, len);
   }
   default: {
     size_t len = 1;
     // skip until delim
     while (tk->inp[tk->off] != '\0'
            && !isspace(tk->inp[tk->off])
-           && !strchr("'`,()[]{}#@\"", tk->inp[tk->off]))
+           && !strchr("'`,()[]{}\"$#@;", tk->inp[tk->off]))
       (tk->off++, len++);
     return str_tok(isdigit(c) ? TK_NUMBER : TK_SYMBOL, o, len);
   }
@@ -189,7 +197,6 @@ void arrlist_free(arrlist_t *list) {
 ////////////////////////////////////////
 // String Interner
 // 
-
 
 // a string interner using a hashset data-structure.
 // uses fnv1a + fibonacci hashing
@@ -253,6 +260,7 @@ typedef enum InternKeywords {
   INTERN_RUNTIME,        // runtime
   INTERN_COMPTIME,       // comptime
   INTERN_UNDERSCORE,     // _
+  INTERN_EMIT_C,         // emit-c
   INTERN_KEYWORD_COUNT,
 } intern_kwd_t;
 
@@ -330,7 +338,7 @@ uint32_t intern_insert_rehash(intern_t *intern, const char *key, size_t len, uin
     
     // try insert
     for (int i = 0; i < 3; i++) {
-      uint32_t idx = (origidx + (i*i)) & ((1<<intern->cap_p2)-1);
+      uint32_t idx = (origidx + (i*i)) & ((1lu<<intern->cap_p2)-1);
       uint32_t *id = &intern->ids[idx];
 
       // if rehashing, only insert if empty
@@ -359,8 +367,8 @@ uint32_t intern_insert_rehash(intern_t *intern, const char *key, size_t len, uin
 
     // realloc
     free(intern->ids);
-    intern->ids = malloc(1<<intern->cap_p2++ * sizeof(uint32_t));
-    memset(intern->ids, -1, (1<<intern->cap_p2) * sizeof(uint32_t));
+    intern->ids = malloc(1lu<<intern->cap_p2++ * sizeof(uint32_t));
+    memset(intern->ids, -1, (1lu<<intern->cap_p2) * sizeof(uint32_t));
     for (size_t i = 0; i < intern->entries_len; i++) {
       intern_entry_t *e = intern_get(intern, i);
       intern_insert_rehash(intern, e->key, e->len, i);
@@ -422,6 +430,7 @@ const char *intern_reserved(intern_kwd_t kwd) {
   case INTERN_RUNTIME:        return "runtime";
   case INTERN_COMPTIME:       return "comptime";
   case INTERN_UNDERSCORE:     return "_";
+  case INTERN_EMIT_C:     return "emit-c";
   case INTERN_KEYWORD_COUNT: assert(0 && "invalid kwd");
   }
 }
@@ -532,7 +541,6 @@ ast_id ast_pool_add_list(
 }
 
 // get an ast node from the pool.
-// if the ast node is a list-like see ast_pool_get_list
 ast_t ast_pool_get(ast_pool_t *pool, ast_id id) {
   assert(id.id != AST_NULL.id && "cannot ast_pool_get on AST_NULL");
   ast_type_t tag = ((ast_type_t *)pool->tag.ptr)[id.id];
@@ -613,11 +621,11 @@ typedef struct Parser {
 prs_t prs_create(tk_t *tk, ast_pool_t *pool, intern_t *intern);
 ast_id prs_parse(prs_t *prs, err_t *err, tok_t tok);
 
-// create a parser from a tokenizer and ast pool.
+// create a parser.
 // the parser will allocate ast nodes in the pool
 // while returning ast_id handles to the nodes it allocs.
-prs_t prs_create(tk_t *tk, ast_pool_t *asts, intern_t *intern) {
-  return (prs_t){tk, asts, intern};
+prs_t prs_create(tk_t *tk, ast_pool_t *pool, intern_t *intern) {
+  return (prs_t){tk, pool, intern};
 }
 
 // prs_parse but if eof has been reached throw error `eoferr`.
@@ -675,19 +683,12 @@ ast_id prs_parse_shorthand(prs_t *prs, err_t *err, tok_t tok, const char *name) 
   return ast_pool_add_list(prs->pool, AST_SHORTLIST, tok.off, symbol, value);
 }
 
-// parse a comptime shorthand, e.g #"%i"(+ 1 2) or _(define (int x) 3)
-// if isfmt is true then we are parsing a #fmt(value) statement.
-ast_id prs_parse_comptime_shrt(prs_t *prs, err_t *err, tok_t tok, bool isfmt) {  
-  uint32_t id = intern_insert(prs->intern, "comptime", strlen("comptime"));
-  ast_id symbol = ast_pool_add(prs->pool, (ast_t){AST_SYMBOL, tok.off, id});
+// parse a comptime shorthand, e.g $"%i"(+ 1 2) or $_(define (int x) 3)
+ast_id prs_parse_comptime(prs_t *prs, err_t *err, tok_t tok) {  
+  ast_id symbol = ast_pool_add(prs->pool, (ast_t){AST_SYMBOL, tok.off, INTERN_COMPTIME});
 
-  ast_id fmt;
-  if (isfmt) {
-    fmt = prs_parse_or_eof(prs, err, ERR_EXPECTED_SHORTHAND_VALUE, -1);
-    if (*err != OK) return AST_NULL;
-  } else {
-    fmt = ast_pool_add(prs->pool, (ast_t){AST_SYMBOL, tok.off, INTERN_UNDERSCORE});
-  }
+  ast_id fmt = prs_parse_or_eof(prs, err, ERR_EXPECTED_SHORTHAND_VALUE, -1);
+  if (*err != OK) return AST_NULL;
 
   ast_id value = prs_parse_or_eof(prs, err, ERR_EXPECTED_SHORTHAND_VALUE, -1);
   if (*err != OK) return AST_NULL;
@@ -696,6 +697,15 @@ ast_id prs_parse_comptime_shrt(prs_t *prs, err_t *err, tok_t tok, bool isfmt) {
   ast_id fmt_ls = ast_pool_add_list(prs->pool, AST_LIST, tok.off, fmt, value_ls);
   ast_id symbol_ls = ast_pool_add_list(prs->pool, AST_LIST, tok.off, symbol, fmt_ls);
 
+  return symbol_ls;
+}
+
+// parse a C macro
+ast_id prs_parse_macro(prs_t *prs, err_t *err, tok_t tok) {
+  ast_id symbol = ast_pool_add(prs->pool, (ast_t){AST_SYMBOL, tok.off, INTERN_EMIT_C});
+  ast_id string = ast_pool_add(prs->pool, (ast_t){AST_STRING, tok.off, tok.len});
+  ast_id string_ls = ast_pool_add_list(prs->pool, AST_LIST, tok.off, string, AST_NULL);
+  ast_id symbol_ls = ast_pool_add_list(prs->pool, AST_LIST, tok.off, symbol, string_ls);
   return symbol_ls;
 }
 
@@ -713,9 +723,9 @@ ast_id prs_parse(prs_t *prs, err_t *err, tok_t tok) {
     case TK_QUASIQUOTE: return prs_parse_shorthand(prs, err, tok, "quasiquote");
     case TK_UNQUOTE: return prs_parse_shorthand(prs, err, tok, "unquote");
     case TK_SPLICE_UNQUOTE: return prs_parse_shorthand(prs, err, tok, "splice-unquote");
-    case TK_HASH: return prs_parse_comptime_shrt(prs, err, tok, true);
-    case TK_UNDERSCORE: return prs_parse_comptime_shrt(prs, err, tok, false);
-    case TK_AT: return prs_parse_shorthand(prs, err, tok, "runtime");
+    case TK_COMPTIME: return prs_parse_comptime(prs, err, tok);
+    case TK_RUNTIME: return prs_parse_shorthand(prs, err, tok, "runtime");
+    case TK_MACRO: return prs_parse_macro(prs, err, tok);
     case TK_STRING:
       return ast_pool_add(prs->pool, (ast_t){AST_STRING, tok.off, tok.len});
     case TK_SYMBOL: {
@@ -725,7 +735,6 @@ ast_id prs_parse(prs_t *prs, err_t *err, tok_t tok) {
     }
     case TK_NUMBER:
       return ast_pool_add(prs->pool, (ast_t){AST_NUMBER, tok.off, tok.len});
-    case TK_COMMENT: assert(0 && "TODO");
   }
 }
 
@@ -828,11 +837,11 @@ void cgprint_end(cg_t *cg) { if (cg->runtime) fprintf(cg->out, "\");"); }
 void cgprint_put(cg_t *cg, char c) {
   if (cg->runtime && (c == '"' || c == '\\')) fputc('\\', cg->out);
   if (cg->runtime && (c == '%')) fputc('%', cg->out);
+  if (cg->runtime && (c == '\n')) { fputs("\\n", cg->out); return; }
   fputc(c, cg->out);
 }
 
 // prints C code to the code-generator.
-// changes behaviour depending on whether it is comptime or not.
 void cgprint(cg_t *cg, char const *restrict format, ...) {
   va_list ap;
 
@@ -855,7 +864,7 @@ void cgprint(cg_t *cg, char const *restrict format, ...) {
 
 // emit a list of `delim` separated values.
 // `prefix` is prepended to every value. `postfix` is appended to every value.
-// `begin` is prended to the whole output. `end` is appended to the whole output.
+// `begin` is prepended to the whole output. `end` is appended to the whole output.
 // if the length of iter is below `minlen` and minlen != -1 ERR_ARITY_MISMATCH is thrown.
 // if the length of iter is above `maxlen` and maxlen != -1 ERR_ARITY_MISMATCH is thrown.
 // each value is emitted using the given `emit` function.
@@ -898,12 +907,12 @@ void cg_emit_anyop(cg_t *cg, ast_lsiter_t iter, err_t *err, const char *op) {
 void cg_emit_postfix(cg_t *cg, ast_lsiter_t iter, err_t *err, const char *op) {
   cg_emit_join_adv(cg, cg_emit_id, iter, err, 1, -1, false, "(", "", op, ", ", ")");
 }
-// emit a binary operation that can take only two params, e.g (x > y)
+// emit a binary operation that can take only two params, e.g (x >= y)
 void cg_emit_binop(cg_t *cg, ast_lsiter_t iter, err_t *err, const char *op) {
   cg_emit_join_adv(cg, cg_emit_id, iter, err, 2, 2, true, "(", "", "", op, ")");
 }
 
-// emit a type+name pair. e.g `int main` or `void x`
+// emit a type+name pair. e.g `void main` or `int x`
 void cg_emit_tn(cg_t *cg, ast_id id, err_t *err) {
   ast_t ast = ast_pool_get(cg->prs->pool, id);
   if (ast.tag > AST_LIST) { *err = ERR_TYPE_MISMATCH; return; }
@@ -1026,7 +1035,7 @@ void cg_emit_while(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   cg_emit_block(cg, iter, err);
 }
 
-// emit a comptime expression with a fmt argument, e.g (comptime "%i" (+ 1 2)) compiles to printf("%i", 1 + 2)
+// emit a comptime expression, e.g (comptime "%i" (+ 1 2)) compiles to printf("%i", 1 + 2)
 void cg_emit_comptime(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   if (!ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
   ast_t fmt = ast_pool_get(cg->prs->pool, ast_lsiter_next(&iter));
@@ -1066,6 +1075,18 @@ void cg_emit_runtime(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   if (ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
 }
 
+// emit raw C with (emit-c "int main() {}")
+void cg_emit_c(cg_t *cg, ast_lsiter_t iter, err_t *err) {
+  if (!ast_lsiter_cont(&iter)) { *err = ERR_ARITY_MISMATCH; return; };
+  ast_t string = ast_pool_get(cg->prs->pool, ast_lsiter_next(&iter));
+  if (string.tag != AST_STRING) { *err = ERR_TYPE_MISMATCH; return; };
+  const char *start = cg->prs->tk->inp + string.off;
+  size_t len = string.data.extra;
+  cgprint_begin(cg);
+  for (size_t i = 0; i < len; i++) cgprint_put(cg, start[i]);
+  cgprint_end(cg);
+}
+
 // emit the result of calling a keyword like (kwd params), e.g (+ 1 2) or (runtime x).
 void cg_emit_kwd(cg_t *cg, intern_kwd_t kwd, err_t *err, ast_lsiter_t args) {
   switch  (kwd) {
@@ -1091,7 +1112,7 @@ void cg_emit_kwd(cg_t *cg, intern_kwd_t kwd, err_t *err, ast_lsiter_t args) {
   case INTERN_SHL_ASSIGN:     return cg_emit_binop(cg, args, err, "<<=");
   case INTERN_SHR:            return cg_emit_binop(cg, args, err, ">>");
   case INTERN_SHR_ASSIGN:     return cg_emit_binop(cg, args, err, ">>=");
-  case INTERN_EQL:            return cg_emit_binop(cg, args, err, "=");
+  case INTERN_EQL:            return cg_emit_binop(cg, args, err, "==");
   case INTERN_NEQ:            return cg_emit_binop(cg, args, err, "!=");
   case INTERN_GT:             return cg_emit_binop(cg, args, err, ">");
   case INTERN_GTE:            return cg_emit_binop(cg, args, err, ">=");
@@ -1114,6 +1135,7 @@ void cg_emit_kwd(cg_t *cg, intern_kwd_t kwd, err_t *err, ast_lsiter_t args) {
   case INTERN_RUNTIME:        return cg_emit_runtime(cg, args, err);
   case INTERN_COMPTIME:       return cg_emit_comptime(cg, args, err);
   case INTERN_UNDERSCORE:     { *err = ERR_INVALID_RESERVED_KWD; return; };
+  case INTERN_EMIT_C:         return cg_emit_c(cg, args, err);
   case INTERN_KEYWORD_COUNT: assert(0 && "invalid kwd");
   }
 }
@@ -1124,7 +1146,6 @@ void cg_emit_id(cg_t *cg, ast_id id, err_t *err) {
 }
 
 void cg_emit_inner(cg_t *cg, ast_t ast, err_t *err);
-
 // Convert an oclisp AST into C code.
 void cg_emit(cg_t *cg, ast_t ast, err_t *err) {
   cg_emit_inner(cg, ast, err);
@@ -1195,7 +1216,7 @@ void cg_emit_inner(cg_t *cg, ast_t ast, err_t *err) {
 }
 
 ///////////////////////////////////////
-// Repl
+// Utils
 //
 
 // report error
@@ -1243,21 +1264,220 @@ void rerror(tk_t *tk, size_t off, err_t err) {
   fprintf(stderr, "\n");
 }
 
+// execute the systems C compiler with the given input and flags and return the error code it produced.
+// outputs the binary to outfp
+int cc(char *infp, char *outfp, const char *flags) {
+  const char *fmt = "cc -xc \"%s\" -o \"%s\" %s";
+  size_t buflen = snprintf(NULL, 0, fmt, infp, outfp, flags) + 1;
+  char buf[buflen];
+  snprintf(buf, buflen, fmt, infp, outfp, flags);
+  fprintf(stderr, "%s\n", buf);
+  return system(buf);
+}
+
+int exec(char *command, int argc, char *argv[], FILE *out) {
+  // allocate command string
+  size_t buflen = strlen(command) + 1;
+  for (size_t i = 0; i < argc; i++) buflen += strlen(argv[i]) + 1;
+  char buf[buflen];
+
+  // fill command string
+  char *end = buf;
+  for (size_t j = 0; command[j] != '\0'; j++) *end++ = command[j];
+  for (size_t i = 0; i < argc; i++) {
+    *end++ = ' ';
+    for (size_t j = 0; argv[i][j] != '\0'; j++) *end++ = argv[i][j];
+  }
+  buf[buflen - 1] = '\0';
+
+  // execute
+  if (out != NULL) {
+    FILE *data = popen(buf, "r");
+    int c; while ((c = fgetc(data)) != EOF) fputc(c, out);
+    return pclose(data);
+  } else {
+    return system(buf);
+  }
+}
+
+///////////////////////////////////////
+// Repl
+//
+#if defined MODE_REPL
+
+void repl();
+int main() { while (1) repl(); }
+
 // read-eval-print loop
-int repl() {
+void repl() {
   printf("> ");
-  if (fflush(stdin) != 0) {
-    fprintf(stderr, "failed to fflush(stdin). ferror(stdin) = %i\n", ferror(stdin));
-    return -1;
+  if (fflush(stdout) != 0) {
+    return perror("fflush(stdout)");
   }
   
   char * buf = NULL;
   size_t cap = 0;
   ssize_t buf_len = getline(&buf, &cap, stdin);
   if (buf_len < 0) {
-    fprintf(stderr, "failed to getline(..., stdin). ferror(stdin) = %i\n", ferror(stdin));
+    return perror("getline(., stdin)");
+  }
+
+  tk_t tk = tk_create(buf);
+  ast_pool_t pool = ast_pool_new(1<<12);
+  intern_t intern = intern_new(9);
+  prs_t prs = prs_create(&tk, &pool, &intern);
+
+  err_t err = OK;
+  while (tk_cont(prs.tk)) {
+    tok_t tok = tk_next(prs.tk, &err);
+    if (err != OK) {
+      fprintf(stderr, "parse error: ");
+      rerror(&tk, tk.off, err);
+      goto end;
+    }
+
+    ast_id ast = prs_parse(&prs, &err, tok);
+    if (err != OK) {
+      fprintf(stderr, "parse error: ");
+      rerror(&tk, tk.off, err);
+      goto end;
+    }
+    if (ast.id == AST_NULL.id) continue;
+
+    char infp[] = "/tmp/oclisp-XXXXXX";
+    int infd = mkstemp(infp);
+    if (infd == -1) {
+      perror("mkstemp");
+      goto end;
+    }
+
+    // TODO: files aren't closed on error
+    
+    FILE *in = fdopen(infd, "r+");
+    if (in == NULL) {
+      perror("fdopen");
+      goto end;
+    }
+
+    fprintf(in, "#include <stdio.h>\nint main() {");
+    cg_t cg = cg_create(&prs, in);
+    cg_emit_id(&cg, ast, &err);
+    if (err != OK) {
+      fprintf(stderr, "compile error: ");
+      rerror(&tk, cg.culprit.off+1, err);
+      goto end;
+    }
+    fprintf(in, ";}");
+    rewind(in);
+
+    char outfp[] = "/tmp/oclisp-XXXXXX";
+    int outfd = mkstemp(outfp);
+    if (outfd == -1) {
+      perror("mkstemp");
+      goto end;
+    }
+
+    FILE *out = fdopen(outfd, "r+");
+    if (out == NULL) {
+      perror("fdopen");
+      goto end;
+    }
+
+    fprintf(stderr, "comptime : ");
+    int ccerr = cc(infp, outfp, "-g -fsanitize=address -fsanitize=undefined -fsanitize=leak");
+    if (ccerr != 0) {
+      fprintf(stderr, "non-zero exit code\n");
+      goto end;
+    }
+
+    fclose(in);
+    fclose(out);
+
+    char infp2[] = "/tmp/oclisp-XXXXXX";
+    int infd2 = mkstemp(infp2);
+    if (infd2 == -1) {
+      perror("mkstemp");
+      goto end;
+    }
+
+    FILE *in2 = fdopen(infd2, "r+");
+    if (in2 == NULL) {
+      perror("fdopen");
+      goto end;
+    }
+
+    fprintf(in2, "#include <stdio.h>\nint main() {");
+    int execerr = exec(outfp, 0, NULL, in2);
+    if (execerr != 0) {
+      fprintf(stderr, "non-zero exit code\n");
+      goto end;
+    }
+    fprintf(in2, ";}");
+    rewind(in2);
+
+    char outfp2[] = "/tmp/oclisp-XXXXXX";
+    int outfd2 = mkstemp(outfp2);
+    if (outfd2 == -1) {
+      perror("mkstemp");
+      goto end;
+    }
+
+    FILE *out2 = fdopen(outfd2, "r+");
+    if (out2 == NULL) {
+      perror("fdopen");
+      goto end;
+    }
+
+    fprintf(stderr, "runtime  : ");
+    int ccerr2 = cc(infp2, outfp2, "-g -fsanitize=address -fsanitize=undefined -fsanitize=leak");
+    if (ccerr2 != 0) {
+      fprintf(stderr, "non-zero exit code\n");
+      goto end;
+    }
+
+    fclose(in2);
+    fclose(out2);
+
+    int execerr2 = exec(outfp2, 0, NULL, NULL);
+    if (execerr2 != 0) {
+      fprintf(stderr, "non-zero exit code\n");
+      goto end;
+    }
+  }
+
+end:
+  ast_pool_free(&pool);
+  intern_free(&intern);
+  free(buf);
+}
+
+///////////////////////////////////////
+// Transpile
+//
+#elif defined MODE_TRAN
+
+// transpile lisp->C
+// read the file at infp and output to the file at outfp.
+int main(int argc, char *argv[]) {
+  if (argc != 2) {
+    fprintf(stderr, "invalid arguments.\n");
+    fprintf(stderr, "Usage: ./oclisp.c tran <input.lisp>\n");
     return -1;
   }
+
+  char *infp = argv[1];  
+  FILE *in = fopen(infp, "r");
+  if (ferror(in)) {
+    fprintf(stderr, "failed to fopen(%s), ferror(in) = %i\n", infp, ferror(in));
+    return -1;
+  }
+
+  fseek(in, 0, SEEK_END);
+  long buflen = ftell(in);
+  fseek(in, 0, SEEK_SET);
+
+  const char *buf = mmap(NULL, buflen, PROT_READ, MAP_PRIVATE, fileno(in), 0);
+  fclose(in);
 
   tk_t tk = tk_create(buf);
   ast_pool_t pool = ast_pool_new(1<<12);
@@ -1284,10 +1504,6 @@ int repl() {
     }
 
     if (ast.id == AST_NULL.id) continue;
-    printf(">");
-    ast_print_id(&prs, stdout, ast);
-    printf("\n");
-    printf(">");
     cg_t cg = cg_create(&prs, stdout);
     cg_emit_id(&cg, ast, &err);
     if (err != OK) {
@@ -1296,99 +1512,12 @@ int repl() {
       errcode = -1;
       goto end;
     }
-    printf("\n");
   }
 
 end:
   ast_pool_free(&pool);
   intern_free(&intern);
-  free(buf);
   return errcode;
-}
-
-///////////////////////////////////////
-// Transpile
-//
-
-// TODO(windows): POSIX specific import. Used for mmap
-#include <sys/mman.h>
-
-// transpile lisp->C
-// read the file at infp and output to the file at outfp.
-int transpile(const char *restrict infp, const char *restrict outfp) {
-  FILE *in= fopen(infp, "r");
-  if (ferror(in)) {
-    fprintf(stderr, "failed to fopen(%s), ferror(in) = %i\n", infp, ferror(in));
-    return -1;
-  }
-
-  fseek(in, 0, SEEK_END);
-  long buflen = ftell(in);
-  fseek(in, 0, SEEK_SET);
-
-  const char *buf = mmap(NULL, buflen, PROT_READ, MAP_PRIVATE, fileno(in), 0);
-  fclose(in);
-  
-  FILE *out = fopen(outfp, "w");
-  if (ferror(out)) {
-    fprintf(stderr, "failed to fopen(%s), ferror(in) = %i\n", outfp, ferror(out));
-    return -1;
-  }
-
-  tk_t tk = tk_create(buf);
-  ast_pool_t pool = ast_pool_new(1<<12);
-  intern_t intern = intern_new(9);
-  prs_t prs = prs_create(&tk, &pool, &intern);
-  err_t err = OK;
-  int errcode = 0;
-
-  fprintf(out, "#include <stdio.h>\n");
-  fprintf(out, "int main() {");
-
-  while (tk_cont(&tk)) {
-    tok_t tok = tk_next(prs.tk, &err);
-    if (err != OK) {
-      fprintf(stderr, "tk error: %i\n", err);
-      errcode = -1;
-      goto end;
-    }
-
-    printf(">");
-    ast_id ast = prs_parse(&prs, &err, tok);
-    if (err != OK) {
-      fprintf(stderr, "prs error: %i\n", err);
-      errcode = -1;
-      goto end;
-    }
-    if (ast.id == AST_NULL.id) continue;
-    ast_print_id(&prs, stdout, ast);
-    printf("\n");
-
-    cg_t cg = cg_create(&prs, out);
-    cg_emit_id(&cg, ast, &err);
-    if (err != OK) {
-      fprintf(stderr, "cg error: %i\n", err);
-      errcode = -1;
-      goto end;
-    }
-  }
-
-  fprintf(out, "}");
-
-end:
-  munmap((void *)buf, buflen);
-  intern_free(&intern);
-  ast_pool_free(&pool);
-  return errcode;
-}
-
-///////////////////////////////////////
-// Main
-//
-#if defined MODE_REPL
-
-int main() {
-  return repl();
 }
 
 ///////////////////////////////////////
@@ -1400,11 +1529,10 @@ void test_arrlist();
 void test_intern();
 void test_ast_pool();
 
-// TODO(windows): POSIX specific import. Used for getpid
-#include <unistd.h>
-
 // run testing framework
 int main() {
+  // TODO: test more
+  
   printf("pid = %i\n", getpid());
 
   printf("test_arrlist\n");
@@ -1447,7 +1575,7 @@ void test_intern() {
   assert(!strcmp(intern_get(&intern, a)->key, "A"));
   assert(!strcmp(intern_get(&intern, b)->key, "B"));
   assert(!strcmp(intern_get(&intern, c)->key, "C"));
-  assert(c2 == 3); // the intern list is 4 elements long
+  assert(intern.entries_len == (4 + INTERN_KEYWORD_COUNT) && "4 elements were inserted");
   intern_free(&intern);
 }
 
@@ -1491,46 +1619,28 @@ void test_ast_pool() {
 #elif defined MODE_BUILD
 
 void help(FILE *out) {
-  fprintf(out, "Builds and run oclisp.c with various flags.\n");
+  fprintf(out, "Build and run oclisp.c with various flags.\n");
   fprintf(out, "Build artifacts are stored in `$PWD/build/`.\n");
-  fprintf(out, "<ARGS> are forwarded to the called processes.\n");
+  fprintf(out, "<ARGS> are forwarded to subprocesses.\n");
   fprintf(out, "\n");
   fprintf(out, "Usage: ./oclisp.c <run|build|test|help> <ARGS>...\n");
-  fprintf(out, "    run    run in debug (sanitizers+debug symbols)\n");
-  fprintf(out, "    build  build in release\n");
-  fprintf(out, "    test   run tests in debug (sanitizers+debug symbols)\n");
+  fprintf(out, "    repl   run the repl\n");
+  fprintf(out, "    tran   transpile a lisp file to C\n");
+  fprintf(out, "    test   run tests\n");
   fprintf(out, "    help   print this text\n");
 }
 
-// execute the systems C compiler with the given input and flags and return the error code it produced.
-// outputs the binary to ./build/oclisp
-int cc(char *infp, char *outfp, const char *flags) {
-  
-  const char *fmt = "gcc \"%s\" -o %s %s";
-  size_t buflen = snprintf(NULL, 0, fmt, infp, outfp, flags) + 1;
-  char buf[buflen];
-  snprintf(buf, buflen, fmt, infp, outfp, flags);
-
-  printf("%s\n", buf);
-  return system(buf);
-}
-
-int exec(char *command, int argc, char *argv[]) {
-  size_t buflen = strlen(command) + 1;
-  for (size_t i = 0; i < argc; i++) buflen += strlen(argv[i]) + 1;
-  char buf[buflen];
-
-  char *end = buf;
-  for (size_t j = 0; command[j] != '\0'; j++) *end++ = command[j];
-  for (size_t i = 0; i < argc; i++) {
-    *end++ = ' ';
-    for (size_t j = 0; argv[i][j] != '\0'; j++) *end++ = argv[i][j];
-  }
-
-  buf[buflen - 1] = '\0';
-
-  printf("%s\n", buf);
-  return system(buf);
+// execute a command
+int exec2(char *command, int argc, char *argv[]) {
+  // construct args
+  char *args[argc + 2]; size_t i = 0;
+  args[i++] = command;
+  for (size_t j = 0; j < argc; j++) args[i++] = argv[j];
+  args[i++] = NULL;
+  // exec
+  int err = execvp(command, args);
+  perror("execvp");
+  return err;  
 }
 
 int main(int argc, char *argv[]) {
@@ -1544,16 +1654,18 @@ int main(int argc, char *argv[]) {
   char *in = (argc--, *argv++);
   char *command = (argc--, *argv++);
 
-  if (!strcmp(command, "run")) {
-    int errcode = cc(in, "./build/oclisp", "-DMODE_REPL -g -fsanitize=address -fsanitize=undefined -fsanitize=leak");
+  if (!strcmp(command, "repl")) {
+    int errcode = cc(in, "./build/repl", "-DMODE_REPL -g -fsanitize=address -fsanitize=undefined -fsanitize=leak");
     if (errcode != 0) return errcode;
-    return exec("./build/oclisp", argc, argv);
-  } else if (!strcmp(command, "build")) {
-    return cc(in, "./build/oclisp", "-DMODE_REPL");
+    return exec2("./build/repl", argc, argv);
+  } else if (!strcmp(command, "tran")) {
+    int errcode = cc(in, "./build/tran", "-DMODE_TRAN -g -fsanitize=address -fsanitize=undefined -fsanitize=leak");
+    if (errcode != 0) return errcode;
+    return exec2("./build/tran", argc, argv);
   } else if (!strcmp(command, "test")) {
     int errcode = cc(in, "./build/test", "-DMODE_TEST -g -fsanitize=address -fsanitize=undefined -fsanitize=leak");
     if (errcode != 0) return errcode;
-    return exec("./build/test", argc, argv);
+    return exec2("./build/test", argc, argv);
   } else if (!strcmp(command, "help")) {
     help(stdout);
   } else {
@@ -1572,6 +1684,7 @@ int main() {
   printf("<MODE> is one of:\n");
   printf("   MODE_BUILD   Self-building helper script\n");
   printf("   MODE_REPL    Interactive REPL\n");
+  printf("   MODE_TRAN    Lisp file transpiler\n");
   printf("   MODE_TEST    Testing framework\n");
   printf("Any other option for mode compiles a binary that prints this message.\n");
   return -1;
