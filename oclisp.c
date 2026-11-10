@@ -15,7 +15,7 @@ exit 0
 #include <string.h>
 #include <assert.h>
 #include <stdarg.h>
-// TODO(windows): Posix specific, used for getpid and fork/exec
+
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/types.h>
@@ -192,6 +192,54 @@ void *arrlist_insert(arrlist_t *list, size_t len, void *src) {
 // free the array list.
 void arrlist_free(arrlist_t *list) {
   free(list->ptr);
+}
+
+///////////////////////////////////////
+// FD Pool
+// 
+
+// A little overkill since fdp_t is only ever used once
+// but managing files in C genuinely sucks ass without defer.
+
+#define FDP_SIZE 8
+
+// An free list for file descriptors.
+// Can hold up to FDP_SIZE open files.
+typedef struct FdPool {
+  size_t freelen;
+  size_t free[FDP_SIZE];
+  FILE *files[FDP_SIZE];
+} fdp_t;
+
+// Create a new file descriptor pool.
+fdp_t fdp_new() {
+  fdp_t fdp = (fdp_t){FDP_SIZE};
+  for (size_t i = 0; i < FDP_SIZE; i++) (fdp.free[i] = i, fdp.files[i] = NULL);
+  return fdp;
+}
+
+// Same as fdopen but takes a pointer to the file descriptor and modifies it with the arena allocators own file id.
+// Use the new updated fd when calling fdp_close.
+FILE *fdp_fdopen(fdp_t *fdp, int *fd, const char *mode) {
+  FILE *file = fdopen(*fd, mode);
+  if (file == NULL) return NULL;
+  assert(fdp->freelen > 0 && "fdp no more space");
+  *fd = fdp->free[--fdp->freelen];
+  fdp->files[*fd] = file;
+  return file;
+}
+
+// Close a file inside the pool.
+void fdp_close(fdp_t *fdp, int fd) {
+  assert(fdp->freelen < FDP_SIZE && "fdp too much space, potential double free");
+  fclose(fdp->files[fd]);
+  fdp->files[fd] = NULL;
+  fdp->free[fdp->freelen++] = fd;
+}
+
+// Free the pool and close all the files it holds.
+void fdp_free(fdp_t *fdp) {
+  for (size_t i = 0; i < FDP_SIZE; i++) if (fdp->files[i] != NULL) fclose(fdp->files[i]);
 }
 
 ////////////////////////////////////////
@@ -1264,40 +1312,60 @@ void rerror(tk_t *tk, size_t off, err_t err) {
   fprintf(stderr, "\n");
 }
 
-// execute the systems C compiler with the given input and flags and return the error code it produced.
-// outputs the binary to outfp
-int cc(char *infp, char *outfp, const char *flags) {
-  const char *fmt = "cc -xc \"%s\" -o \"%s\" %s";
-  size_t buflen = snprintf(NULL, 0, fmt, infp, outfp, flags) + 1;
-  char buf[buflen];
-  snprintf(buf, buflen, fmt, infp, outfp, flags);
-  fprintf(stderr, "%s\n", buf);
-  return system(buf);
+// Execute and run a process to completion. Output its stdout to `out`.
+int exec(char *args[], FILE *out) {
+  assert(args[0] != NULL);
+
+  if (fflush(out) == -1) {
+    perror("fflush");
+    return -1;
+  }
+
+  pid_t child = fork();
+  if (child == 0) {
+    if (dup2(fileno(out), fileno(stdout)) == -1) {
+      perror("dup2");
+      return -1;
+    }
+
+    int ecode = execv(args[0], args);
+    perror("execv");
+    return ecode;
+  }
+
+  int status;
+  if (waitpid(child, &status, 0) == -1) {
+    perror("waitpid");
+    return -1;
+  }
+
+  return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
-int exec(char *command, int argc, char *argv[], FILE *out) {
-  // allocate command string
-  size_t buflen = strlen(command) + 1;
-  for (size_t i = 0; i < argc; i++) buflen += strlen(argv[i]) + 1;
-  char buf[buflen];
+// execute the systems C compiler with the given input and flags and return the error code it produced.
+// outputs the binary to outfp
+int cc(char *infp, char *outfp, char *flags[]) {
+  size_t flagslen = 0; for (; flags[flagslen] != NULL; flagslen++);
 
-  // fill command string
-  char *end = buf;
-  for (size_t j = 0; command[j] != '\0'; j++) *end++ = command[j];
-  for (size_t i = 0; i < argc; i++) {
-    *end++ = ' ';
-    for (size_t j = 0; argv[i][j] != '\0'; j++) *end++ = argv[i][j];
-  }
-  buf[buflen - 1] = '\0';
+  size_t argslen = 9 + flagslen;
+  char *args[argslen + 1]; size_t i = 0;
+  args[argslen] = NULL;
+  args[i++] = "/bin/cc";
+  args[i++] = "-xc";
+  args[i++] = infp;
+  args[i++] = "-o";
+  args[i++] = outfp;
+  args[i++] = "-g";
+  args[i++] = "-fsanitize=address";
+  args[i++] = "-fsanitize=undefined";
+  args[i++] = "-fsanitize=leak";
+  for (size_t j = 0; j < flagslen; j++) args[i++] = flags[j];
 
-  // execute
-  if (out != NULL) {
-    FILE *data = popen(buf, "r");
-    int c; while ((c = fgetc(data)) != EOF) fputc(c, out);
-    return pclose(data);
-  } else {
-    return system(buf);
-  }
+  fprintf(stderr, "%s", args[0]);
+  for (size_t j = 1; j < argslen; j++) fprintf(stderr, " %s", args[j]);
+  fprintf(stderr, "\n");
+  
+  return exec(args, stdout);
 }
 
 ///////////////////////////////////////
@@ -1326,6 +1394,7 @@ void repl() {
   ast_pool_t pool = ast_pool_new(1<<12);
   intern_t intern = intern_new(9);
   prs_t prs = prs_create(&tk, &pool, &intern);
+  fdp_t fdp = fdp_new();
 
   err_t err = OK;
   while (tk_cont(prs.tk)) {
@@ -1351,9 +1420,7 @@ void repl() {
       goto end;
     }
 
-    // TODO: files aren't closed on error
-    
-    FILE *in = fdopen(infd, "r+");
+    FILE *in = fdp_fdopen(&fdp, &infd, "r+");
     if (in == NULL) {
       perror("fdopen");
       goto end;
@@ -1377,21 +1444,21 @@ void repl() {
       goto end;
     }
 
-    FILE *out = fdopen(outfd, "r+");
+    FILE *out = fdp_fdopen(&fdp, &outfd, "r+");
     if (out == NULL) {
       perror("fdopen");
       goto end;
     }
 
     fprintf(stderr, "comptime : ");
-    int ccerr = cc(infp, outfp, "-g -fsanitize=address -fsanitize=undefined -fsanitize=leak");
+    int ccerr = cc(infp, outfp, (char*[]){NULL});
     if (ccerr != 0) {
       fprintf(stderr, "non-zero exit code\n");
       goto end;
     }
 
-    fclose(in);
-    fclose(out);
+   fdp_close(&fdp, infd);
+   fdp_close(&fdp, outfd);
 
     char infp2[] = "/tmp/oclisp-XXXXXX";
     int infd2 = mkstemp(infp2);
@@ -1400,14 +1467,14 @@ void repl() {
       goto end;
     }
 
-    FILE *in2 = fdopen(infd2, "r+");
+    FILE *in2 = fdp_fdopen(&fdp, &infd2, "r+");
     if (in2 == NULL) {
       perror("fdopen");
       goto end;
     }
 
     fprintf(in2, "#include <stdio.h>\nint main() {");
-    int execerr = exec(outfp, 0, NULL, in2);
+    int execerr = exec((char*[]){outfp, NULL}, in2);
     if (execerr != 0) {
       fprintf(stderr, "non-zero exit code\n");
       goto end;
@@ -1422,23 +1489,23 @@ void repl() {
       goto end;
     }
 
-    FILE *out2 = fdopen(outfd2, "r+");
+    FILE *out2 = fdp_fdopen(&fdp, &outfd2, "r+");
     if (out2 == NULL) {
       perror("fdopen");
       goto end;
     }
 
     fprintf(stderr, "runtime  : ");
-    int ccerr2 = cc(infp2, outfp2, "-g -fsanitize=address -fsanitize=undefined -fsanitize=leak");
+    int ccerr2 = cc(infp2, outfp2, (char*[]){NULL});
     if (ccerr2 != 0) {
       fprintf(stderr, "non-zero exit code\n");
       goto end;
     }
 
-    fclose(in2);
-    fclose(out2);
+    fdp_close(&fdp, infd2);
+    fdp_close(&fdp, outfd2);
 
-    int execerr2 = exec(outfp2, 0, NULL, NULL);
+    int execerr2 = exec((char*[]){outfp2, NULL}, stdout);
     if (execerr2 != 0) {
       fprintf(stderr, "non-zero exit code\n");
       goto end;
@@ -1448,6 +1515,7 @@ void repl() {
 end:
   ast_pool_free(&pool);
   intern_free(&intern);
+  fdp_free(&fdp);
   free(buf);
 }
 
@@ -1655,15 +1723,15 @@ int main(int argc, char *argv[]) {
   char *command = (argc--, *argv++);
 
   if (!strcmp(command, "repl")) {
-    int errcode = cc(in, "./build/repl", "-DMODE_REPL -g -fsanitize=address -fsanitize=undefined -fsanitize=leak");
+    int errcode = cc(in, "./build/repl", (char*[]){"-DMODE_REPL",NULL});
     if (errcode != 0) return errcode;
     return exec2("./build/repl", argc, argv);
   } else if (!strcmp(command, "tran")) {
-    int errcode = cc(in, "./build/tran", "-DMODE_TRAN -g -fsanitize=address -fsanitize=undefined -fsanitize=leak");
+    int errcode = cc(in, "./build/tran", (char*[]){"-DMODE_TRAN",NULL});
     if (errcode != 0) return errcode;
     return exec2("./build/tran", argc, argv);
   } else if (!strcmp(command, "test")) {
-    int errcode = cc(in, "./build/test", "-DMODE_TEST -g -fsanitize=address -fsanitize=undefined -fsanitize=leak");
+    int errcode = cc(in, "./build/test", (char*[]){"-DMODE_TEST",NULL});
     if (errcode != 0) return errcode;
     return exec2("./build/test", argc, argv);
   } else if (!strcmp(command, "help")) {
