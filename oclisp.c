@@ -35,6 +35,7 @@ typedef enum Error {
   ERR_INVALID_RESERVED_KWD,
   ERR_ARITY_MISMATCH,
   ERR_TYPE_MISMATCH,
+  ERR_UNIMPL_QUOTE,
 } err_t;
 
 /////////////////////////////////////////////
@@ -203,7 +204,7 @@ void arrlist_free(arrlist_t *list) {
 
 #define FDP_SIZE 8
 
-// An free list for file descriptors.
+// A free list for file descriptors.
 // Can hold up to FDP_SIZE open files.
 typedef struct FdPool {
   size_t freelen;
@@ -1176,10 +1177,10 @@ void cg_emit_kwd(cg_t *cg, intern_kwd_t kwd, err_t *err, ast_lsiter_t args) {
   case INTERN_CONTINUE:       return cg_emit_cf(cg, args, err, "continue");
   case INTERN_BREAK:          return cg_emit_cf(cg, args, err, "break");
   case INTERN_RETURN:         return cg_emit_cf1(cg, args, err, "return");
-  case INTERN_QUOTE:          assert(0 && "reserved kwd"); // TODO
-  case INTERN_QUASIQUOTE:     assert(0 && "reserved kwd"); // TODO
-  case INTERN_UNQUOTE:        assert(0 && "reserved kwd"); // TODO
-  case INTERN_SPLICE_UNQUOTE: assert(0 && "reserved kwd"); // TODO
+  case INTERN_QUOTE:          { *err = ERR_UNIMPL_QUOTE; return; };
+  case INTERN_QUASIQUOTE:     { *err = ERR_UNIMPL_QUOTE; return; };
+  case INTERN_UNQUOTE:        { *err = ERR_UNIMPL_QUOTE; return; };
+  case INTERN_SPLICE_UNQUOTE: { *err = ERR_UNIMPL_QUOTE; return; };
   case INTERN_RUNTIME:        return cg_emit_runtime(cg, args, err);
   case INTERN_COMPTIME:       return cg_emit_comptime(cg, args, err);
   case INTERN_UNDERSCORE:     { *err = ERR_INVALID_RESERVED_KWD; return; };
@@ -1286,6 +1287,7 @@ void rerror(tk_t *tk, size_t off, err_t err) {
   case ERR_INVALID_RESERVED_KWD: fprintf(stderr, "invalid use of reserved keyword"); break;
   case ERR_ARITY_MISMATCH: fprintf(stderr, "arity mismatch"); break;
   case ERR_TYPE_MISMATCH: fprintf(stderr, "type mismatch"); break;
+  case ERR_UNIMPL_QUOTE: fprintf(stderr, "quotation is not implemented"); break;
   }
 
   // print line/col
@@ -1599,8 +1601,6 @@ void test_ast_pool();
 
 // run testing framework
 int main() {
-  // TODO: test more
-  
   printf("pid = %i\n", getpid());
 
   printf("test_arrlist\n");
