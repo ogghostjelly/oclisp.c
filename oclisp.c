@@ -2,16 +2,18 @@
 echo "\" >$null <# " >/dev/null
 
 set -e
-cd $(dirname "$0")
+cd "$(dirname "$0")"
 mkdir -p ./build
-tcc -xc -DMODE_BUILD -run "$0" "$0" $@
+tcc -g -xc "$0" -ltcc -o ./build/oclisp
+./build/oclisp $@
 exit
 
 #>
 Push-Location
 Set-Location -Path $PSScriptRoot
 New-Item ./build -ItemType Directory -Force >$null
-tcc -xc -DMODE_BUILD -run $PSCommandPath $PSCommandPath $args
+tcc -g -xc $PSCommandPath -ltcc -o ./build/oclisp.exe
+./build/oclisp.exe $args
 Pop-Location
 <#
 
@@ -19,7 +21,8 @@ Pop-Location
 @ECHO OFF
 CD /d %~dp0
 MKDIR build 2>NUL
-tcc -xc -DMODE_BUILD -run %0 %0 %*
+tcc -g -xc %0 -ltcc -o ./build/oclisp.exe
+.\build\oclisp.exe %*
 EXIT /b
 
 #endif
@@ -32,6 +35,7 @@ EXIT /b
 #include <string.h>
 #include <assert.h>
 #include <stdarg.h>
+#include <libtcc.h>
 
 typedef enum Error {
   OK,
@@ -54,169 +58,13 @@ typedef enum Error {
 // Platform-Specific
 // 
 
-// Execute and run a process to completion. Output its stdout to `out`.
-// Takes a NULL terminated array of strings.
-int exec(char *args[], FILE *out);
-
-// A thin wrapper around execvp.
-// Replaces the process image and only returns if an error occured.
-int exec2(char *command, int argc, char *argv[]);
-
 #if defined(__unix__)
 
 #include <unistd.h>
-#include <sys/mman.h>
-#include <sys/types.h>
-#include <sys/wait.h>
-
-int exec(char *args[], FILE *out) {
-  assert(args[0] != NULL);
-
-  if (fflush(out) == -1) {
-    perror("fflush");
-    return -1;
-  }
-
-  pid_t child = fork();
-  if (child == 0) {
-    if (dup2(fileno(out), fileno(stdout)) == -1) {
-      perror("dup2");
-      return -1;
-    }
-
-    int ecode = execvp(args[0], args);
-    perror("execv");
-    return ecode;
-  }
-
-  int status;
-  if (waitpid(child, &status, 0) == -1) {
-    perror("waitpid");
-    return -1;
-  }
-
-  return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-}
-
-int exec2(char *command, int argc, char *argv[]) {
-  char *args[argc + 2]; size_t i = 0;
-  args[i++] = command;
-  for (size_t j = 0; j < argc; j++) args[i++] = argv[j];
-  args[i++] = NULL;
-
-  int err = execvp(command, args);
-  perror("execvp");
-  return err;  
-}
 
 #elif defined(_WIN32)
 
-#include <windows.h>
 #include <io.h>
-
-// get the minimum length of the buffer required by _fmtargs
-size_t _fmtargs_len(int argc, char *argv[]) {
-  size_t len = 0;
-  if (argc != -1)
-    for (size_t i = 0; i < argc; i++) len += strlen(argv[i]) + 1;
-  else
-    for (size_t i = 0; argv[i]; i++)  len += strlen(argv[i]) + 1;
-  return len;
-}
-
-// strcpy but instead of returning the beginning of dest,
-// it returns the character before the null terminator.
-char *_fmtargs_append(char *dst, char *src) {
-  while (*dst++ = *src++) ;
-  dst--; // exclude NULL
-  *dst++ = ' ';
-  return dst;
-}
-
-// space separated list of argv.
-// if argc is -1 then argv is null terminated.
-void _fmtargs(int argc, char *argv[], char *buf) {
-  char *end = buf;
-  if (argc != -1)
-    for (size_t i = 0; i < argc; i++) end = _fmtargs_append(end, argv[i]);
-  else
-    for (size_t i = 0; argv[i]; i++)  end = _fmtargs_append(end, argv[i]);
-  *end = '\0';
-}
-
-int exec(char *args[], FILE *out) {
-  assert(args[0] != NULL);
-
-  STARTUPINFO si = {0};
-  si.cb = sizeof(si);
-  PROCESS_INFORMATION pi = {0};
-
-  si.hStdOutput = (HANDLE)_get_osfhandle(fileno(out));
-
-  char buf[_fmtargs_len(-1, args)];
-  _fmtargs(-1, args, buf);
-
-  if (!CreateProcess(NULL,
-        buf,     // Command
-        NULL,    // Inherit process handle
-        NULL,    // Inherit thread handle
-        FALSE,   // Enable handle inheritance
-        0,       // Creation flag
-        NULL,    // Use parent env block
-        NULL,    // Use parent start dir
-        &si, &pi
-  )) {
-    fprintf(stderr, "CreateProcess failed (%d)\n", GetLastError());
-    return -1;
-  }
-
-  WaitForSingleObject(pi.hProcess, INFINITE);
-
-  DWORD err = 0;
-  GetExitCodeProcess( pi.hProcess, &err);
-
-  CloseHandle(pi.hProcess);
-  CloseHandle(pi.hThread);
-
-  return err;
-}
-
-int exec2(char *command, int argc, char *argv[]) {
-  assert(argc != -1);
-    
-  STARTUPINFO si = {0};
-  si.cb = sizeof(si);
-  PROCESS_INFORMATION pi = {0};
-
-  char buf[_fmtargs_len(argc, argv)];
-  _fmtargs(argc, argv, buf);
-
-  if (!CreateProcess(NULL,
-        buf,     // Command
-        NULL,    // Inherit process handle
-        NULL,    // Inherit thread handle
-        TRUE,    // Enable handle inheritance
-        0,       // Creation flag
-        NULL,    // Use parent env block
-        NULL,    // Use parent start dir
-        &si, &pi
-  )) {
-    fprintf(stderr, "CreateProcess failed (%d)\n", GetLastError());
-    return -1;
-  }
-
-  WaitForSingleObject(pi.hProcess, INFINITE);
-
-  DWORD err = 0;
-  GetExitCodeProcess( pi.hProcess, &err);
-
-  CloseHandle(pi.hProcess);
-  CloseHandle(pi.hThread);
-
-  if (err == 0) exit(0);
-
-  return err;
-}
 
 #endif
 
@@ -401,15 +249,13 @@ fdp_t fdp_new() {
   return fdp;
 }
 
-// Same as fdopen but takes a pointer to the file descriptor and modifies it with the pools own file id.
-// Use the new updated fd when calling fdp_close.
-FILE *fdp_fdopen(fdp_t *fdp, int *fd, const char *mode) {
-  FILE *file = fdopen(*fd, mode);
-  if (file == NULL) return NULL;
+// Add a FILE handle to the pool and return its fdp id.
+// Do not use fclose, use the fdp id when calling fdp_close.
+int fdp_open(fdp_t *fdp, FILE *file) {
   assert(fdp->freelen > 0 && "fdp no more space");
-  *fd = fdp->free[--fdp->freelen];
-  fdp->files[*fd] = file;
-  return file;
+  int id = fdp->free[--fdp->freelen];
+  fdp->files[id] = file;
+  return id;
 }
 
 // Close a file inside the pool.
@@ -564,7 +410,7 @@ uint32_t intern_insert_rehash(intern_t *intern, const char *key, size_t len, uin
 
   // try insert, if hash collision, try again at different spot (quadratic probing).
   // if exceed 3 tries, then resize the map, and try again
-  while (true) {
+  while (1) {
     uint32_t origidx = hash >> (32-intern->cap_p2);
     
     // try insert
@@ -1300,6 +1146,7 @@ void cg_emit_runtime(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   bool prev = cg->runtime;
   cg->runtime = true;
   cg_emit_id(cg, value, err);
+  cgprint(cg, ";");
   if (*err != OK) return;
   cg->runtime = prev;
 
@@ -1497,36 +1344,91 @@ void rerror(tk_t *tk, size_t off, err_t err) {
   fprintf(stderr, "\n");
 }
 
-// execute the systems C compiler with the given input and flags and return the error code it produced.
-// outputs the binary to outfp
-int cc(char *infp, char *outfp, char *flags[]) {
-  size_t flagslen = 0; for (; flags[flagslen] != NULL; flagslen++);
+TCCState *tcc_frun_begin(int *orig, FILE *out);
+int tcc_frun_end(TCCState *s, int orig, int status);
+void tcc_frun_onerror(void *opaque, const char *msg) { fprintf(stderr, "%s: %s\n", (char *)opaque, msg); }
 
-  size_t argslen = 6 + flagslen;
-  char *args[argslen + 1]; size_t i = 0;
-  args[argslen] = NULL;
-  args[i++] = "tcc";
-  args[i++] = "-b";
-  args[i++] = "-xc";
-  args[i++] = infp;
-  args[i++] = "-o";
-  args[i++] = outfp;
-  for (size_t j = 0; j < flagslen; j++) args[i++] = flags[j];
+// Run a C file.
+int tcc_frun(char *filename, FILE *out) {
+  int orig = -1;
+  TCCState *s = tcc_frun_begin(&orig, out);
 
-  fprintf(stderr, "%s", args[0]);
-  for (size_t j = 1; j < argslen; j++) fprintf(stderr, " %s", args[j]);
-  fprintf(stderr, "\n");
+  tcc_set_output_type(s, TCC_OUTPUT_EXE);
+  tcc_set_error_func(s, filename, tcc_frun_onerror);
   
-  return exec(args, stdout);
+  if (tcc_add_file(s, filename) == -1) {
+    return tcc_frun_end(s, orig, -1);
+  }
+
+  int e = tcc_run(s, 1, &filename);
+
+  return tcc_frun_end(s, orig, e);
+}
+
+// Setup state for tcc_frun
+TCCState *tcc_frun_begin(int *orig, FILE *out) {
+  // flush
+  if (fflush(stdout) == EOF) {
+    perror("fflush");
+    return NULL;
+  }
+  if (fflush(out) == EOF) {
+    perror("fflush");
+    return NULL;
+  }
+
+  // save & redirect
+  *orig = dup(STDOUT_FILENO);
+  if (*orig == -1) {
+    perror("dup");
+    return NULL;
+  }
+  if (dup2(fileno(out), STDOUT_FILENO) == -1) {
+    perror("dup2");
+    return NULL;
+  }
+
+  // run
+  TCCState *s = tcc_new();
+  if (!s) {
+    fprintf(stderr, "could not create tcc state\n");
+    return NULL;
+  }
+
+  return s;
+}
+
+// Tear down state for tcc_frun
+int tcc_frun_end(TCCState *s, int orig, int status) {
+  tcc_delete(s);
+
+  // flush
+  if (fflush(stdout) == EOF) {
+    perror("fflush");
+    return -1;
+  }
+  // restore
+  if (dup2(orig, STDOUT_FILENO) == -1) {
+    perror("dup2");
+    return -1;
+  }
+
+  return status;
 }
 
 ///////////////////////////////////////
 // Repl
 //
-#if defined MODE_REPL
 
-void repl();
-int main() { while (1) repl(); }
+void rep();
+int repl(int argc, char *argv[]) {
+  if (argc != 0) {
+    fprintf(stderr, "invalid arguments.\n");
+    fprintf(stderr, "Usage: ./oclisp.c repl\n");
+    return -1;
+  }
+  while (1) rep();
+}
 
 char *readline(const char *prompt) {
   printf("%s", prompt);
@@ -1544,8 +1446,8 @@ char *readline(const char *prompt) {
   return buf;
 }
 
-// read-eval-print loop
-void repl() {
+// read-eval-print
+void rep() {
   char *buf = readline("> ");
   if (buf == NULL) return;
 
@@ -1557,21 +1459,15 @@ void repl() {
 
   err_t err = OK;
 
-  char infp[] = "/tmp/oclisp-XXXXXX";
-  int infd = mkstemp(infp);
-  if (infd == -1) {
-    perror("mkstemp");
+  char *compfp = "./build/comptime.c";
+  FILE *comp = fopen(compfp, "w");
+  if (comp == NULL) {
+    perror("fopen");
     goto end;
   }
+  int compfd = fdp_open(&fdp, comp);
 
-  FILE *in = fdp_fdopen(&fdp, &infd, "r+");
-  if (in == NULL) {
-    perror("fdopen");
-    goto end;
-  }
-
-  fprintf(in, "#include <stdio.h>\nint main() {");
-
+  fprintf(comp, "#include <stdio.h>\nint main() {");
   while (tk_cont(prs.tk)) {
     tok_t tok = tk_next(prs.tk, &err);
     if (err != OK) {
@@ -1588,7 +1484,7 @@ void repl() {
     }
     if (ast.id == AST_NULL.id) continue;
 
-    cg_t cg = cg_create(&prs, in);
+    cg_t cg = cg_create(&prs, comp);
     cg_emit_id(&cg, ast, &err);
     if (err != OK) {
       fprintf(stderr, "compile error: ");
@@ -1598,82 +1494,26 @@ void repl() {
 
     cgprint(&cg, ";");
   }
+  fprintf(comp, "}");
+  fdp_close(&fdp, compfd); // close and flush
 
-  fprintf(in, "}");
-  rewind(in);
-
-  char outfp[] = "/tmp/oclisp-XXXXXX";
-  int outfd = mkstemp(outfp);
-  if (outfd == -1) {
-    perror("mkstemp");
+  char *runfp = "./build/runtime.c";
+  FILE *run = fopen(runfp, "w");
+  if (run == NULL) {
+    perror("fopen");
     goto end;
   }
+  int runfd = fdp_open(&fdp, run);
 
-  FILE *out = fdp_fdopen(&fdp, &outfd, "r+");
-  if (out == NULL) {
-    perror("fdopen");
-    goto end;
+  fprintf(run, "#include <stdio.h>\nint main() {");
+  if (tcc_frun(compfp, run) != 0) {
+    fprintf(stderr, "failed to run %s\n", compfp);
   }
+  fprintf(run, "}");
+  fdp_close(&fdp, runfd); // close and flush
 
-  fprintf(stderr, "comptime : ");
-  int ccerr = cc(infp, outfp, (char*[]){NULL});
-  if (ccerr != 0) {
-    fprintf(stderr, "non-zero exit code\n");
-    goto end;
-  }
-
- fdp_close(&fdp, infd);
- fdp_close(&fdp, outfd);
-
-  char infp2[] = "/tmp/oclisp-XXXXXX";
-  int infd2 = mkstemp(infp2);
-  if (infd2 == -1) {
-    perror("mkstemp");
-    goto end;
-  }
-
-  FILE *in2 = fdp_fdopen(&fdp, &infd2, "r+");
-  if (in2 == NULL) {
-    perror("fdopen");
-    goto end;
-  }
-
-  fprintf(in2, "#include <stdio.h>\nint main() {");
-  int execerr = exec((char*[]){outfp, NULL}, in2);
-  if (execerr != 0) {
-    fprintf(stderr, "non-zero exit code\n");
-    goto end;
-  }
-  fprintf(in2, "}");
-  rewind(in2);
-
-  char outfp2[] = "/tmp/oclisp-XXXXXX";
-  int outfd2 = mkstemp(outfp2);
-  if (outfd2 == -1) {
-    perror("mkstemp");
-    goto end;
-  }
-
-  FILE *out2 = fdp_fdopen(&fdp, &outfd2, "r+");
-  if (out2 == NULL) {
-    perror("fdopen");
-    goto end;
-  }
-
-  fprintf(stderr, "runtime  : ");
-  int ccerr2 = cc(infp2, outfp2, (char*[]){NULL});
-  if (ccerr2 != 0) {
-    fprintf(stderr, "non-zero exit code\n");
-    goto end;
-  }
-
-  fdp_close(&fdp, infd2);
-  fdp_close(&fdp, outfd2);
-
-  int execerr2 = exec((char*[]){outfp2, NULL}, stdout);
-  if (execerr2 != 0) {
-    fprintf(stderr, "non-zero exit code\n");
-    goto end;
+  if (tcc_frun(runfp, stdout) != 0) {
+    fprintf(stderr, "failed to run %s\n", runfp);
   }
 
 end:
@@ -1686,20 +1526,19 @@ end:
 ///////////////////////////////////////
 // Transpile
 //
-#elif defined MODE_TRAN
 
 // transpile lisp->C
-int main(int argc, char *argv[]) {
-  if (argc != 2) {
+int tran(int argc, char *argv[]) {
+  if (argc != 1) {
     fprintf(stderr, "invalid arguments.\n");
     fprintf(stderr, "Usage: ./oclisp.c tran <input.lisp>\n");
     return -1;
   }
 
-  char *infp = argv[1];  
+  char *infp = argv[0];
   FILE *in = fopen(infp, "r");
-  if (ferror(in)) {
-    fprintf(stderr, "failed to fopen(%s), ferror(in) = %i\n", infp, ferror(in));
+  if (in == NULL) {
+    perror("fopen");
     return -1;
   }
 
@@ -1707,7 +1546,16 @@ int main(int argc, char *argv[]) {
   long buflen = ftell(in);
   fseek(in, 0, SEEK_SET);
 
-  const char *buf = mmap(NULL, buflen, PROT_READ, MAP_PRIVATE, fileno(in), 0);
+  char *buf = malloc(buflen + 1);
+
+  int bytes_read = 1;
+  char *end = buf;
+  while (bytes_read) {
+    end += bytes_read = fread(buf, 1, buflen, in);
+  }
+
+  buf[buflen] = '\0';
+  
   fclose(in);
 
   tk_t tk = tk_create(buf);
@@ -1754,15 +1602,18 @@ end:
 ///////////////////////////////////////
 // Test
 //
-#elif defined MODE_TEST
 
 void test_arrlist();
 void test_intern();
 void test_ast_pool();
 
 // run testing framework
-int main() {
-  printf("pid = %i\n", getpid());
+int test(int argc, char *argv[]) {
+  if (argc != 0) {
+    fprintf(stderr, "invalid arguments\n");
+    fprintf(stderr, "Usage: ./oclisp.c test\n");
+    return -1;
+  }
 
   printf("test_arrlist\n");
   test_arrlist();
@@ -1843,16 +1694,14 @@ void test_ast_pool() {
 }
 
 ///////////////////////////////////////
-// Build
+// Main
 //
-#elif defined MODE_BUILD
 
-void help(FILE *out) {
-  fprintf(out, "Build and run oclisp.c with various flags.\n");
+void cli_help(FILE *out) {
+  fprintf(out, "Build and run oclisp.c.\n");
   fprintf(out, "Build artifacts are stored in `$PWD/build/`.\n");
-  fprintf(out, "<ARGS> are forwarded to subprocesses.\n");
   fprintf(out, "\n");
-  fprintf(out, "Usage: ./oclisp.c <repl|tran|test|help> <ARGS>...\n");
+  fprintf(out, "Usage: ./oclisp.c <repl|tran|test|help> ...\n");
   fprintf(out, "    repl   run the repl\n");
   fprintf(out, "    tran   transpile a lisp file to C\n");
   fprintf(out, "    test   run tests\n");
@@ -1860,51 +1709,29 @@ void help(FILE *out) {
 }
 
 int main(int argc, char *argv[]) {
-  if (argc < 3) {
-    fprintf(stderr, "not enough arguments.\n");
-    help(stderr);
+  if (argc < 2) {
+    fprintf(stderr, "invalid arguments.\n");
+    cli_help(stderr);
     return -1;
   }
 
   char *name = (argc--, *argv++);
-  char *in = (argc--, *argv++);
   char *command = (argc--, *argv++);
 
   if (!strcmp(command, "repl")) {
-    int errcode = cc(in, "./build/repl", (char*[]){"-DMODE_REPL",NULL});
-    if (errcode != 0) return errcode;
-    return exec2("./build/repl", argc, argv);
+    return repl(argc, argv);
   } else if (!strcmp(command, "tran")) {
-    int errcode = cc(in, "./build/tran", (char*[]){"-DMODE_TRAN",NULL});
-    if (errcode != 0) return errcode;
-    return exec2("./build/tran", argc, argv);
+    return tran(argc, argv);
   } else if (!strcmp(command, "test")) {
-    int errcode = cc(in, "./build/test", (char*[]){"-DMODE_TEST",NULL});
-    if (errcode != 0) return errcode;
-    return exec2("./build/test", argc, argv);
+    return test(argc, argv);
   } else if (!strcmp(command, "help")) {
-    help(stdout);
+    cli_help(stdout);
+    return 0;
   } else {
     fprintf(stderr, "unknown command %s\n", command);
-    help(stderr);
+    cli_help(stderr);
     return -1;
   }
 }
-
-///////////////////////////////////////
-// Invalid Mode
-//
-#else
-int main() {
-  printf("Invalid build mode. Compile with -D<MODE>\n");
-  printf("<MODE> is one of:\n");
-  printf("   MODE_BUILD   Self-building helper script\n");
-  printf("   MODE_REPL    Interactive REPL\n");
-  printf("   MODE_TRAN    Lisp file transpiler\n");
-  printf("   MODE_TEST    Testing framework\n");
-  printf("Any other option for mode compiles a binary that prints this message.\n");
-  return -1;
-}
-#endif
 
 // #>
