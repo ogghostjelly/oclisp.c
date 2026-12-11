@@ -1,30 +1,10 @@
-#if 0 // 2>NUL & GOTO :begin
-echo "\" >$null <# " >/dev/null
-
+#if 0
 set -e
 cd "$(dirname "$0")"
 mkdir -p ./build
-tcc -g -xc "$0" -ltcc -o ./build/oclisp
+tcc -b -xc "$0" -ltcc -o ./build/oclisp
 ./build/oclisp $@
 exit
-
-#>
-Push-Location
-Set-Location -Path $PSScriptRoot
-New-Item ./build -ItemType Directory -Force >$null
-tcc -g -xc $PSCommandPath -ltcc -o ./build/oclisp.exe
-./build/oclisp.exe $args
-Pop-Location
-<#
-
-:begin
-@ECHO OFF
-CD /d %~dp0
-MKDIR build 2>NUL
-tcc -g -xc %0 -ltcc -o ./build/oclisp.exe
-.\build\oclisp.exe %*
-EXIT /b
-
 #endif
 
 #include <stdbool.h>
@@ -109,7 +89,7 @@ typedef struct Tokenizer {
 
 tk_t tk_create(const char *inp);
 bool tk_cont(tk_t *tk);
-tok_t tk_next(tk_t *tk, err_t *err);
+tok_t tk_next_lisp(tk_t *tk, err_t *err);
 
 // create a tokenizer
 tk_t tk_create(const char *inp) {
@@ -117,7 +97,7 @@ tk_t tk_create(const char *inp) {
 }
 
 // skips whitespace and returns false if EOF has been reached.
-// call before tk_next
+// call before tk_next_* functions
 bool tk_cont(tk_t *tk) {
   while (tk->inp[tk->off] == ';' || isspace(tk->inp[tk->off])) {
     if (tk->inp[tk->off] == ';') while (tk->inp[tk->off] != '\0' && tk->inp[tk->off] != '\n') tk->off++;
@@ -134,14 +114,14 @@ tok_t str_tok(tok_type_t type, uint32_t off, uint32_t len) {
   return (tok_t){type, off, len};
 }
 
-// Returns the next token. Call tk_cont first and do not call this if tk_cont is false.
-tok_t tk_next(tk_t *tk, err_t *err) {
+// Parse the next token as lisp. Call tk_cont first and do not call this if tk_cont is false.
+tok_t tk_next_lisp(tk_t *tk, err_t *err) {
   assert(tk_cont(tk) && "you forgot to call tk_cont before tk_next");
 
-  char c;
-  size_t o;
+  size_t o = tk->off++;
+  char c = tk->inp[o];
   
-  switch (c = tk->inp[o = tk->off++]) {
+  switch (c) {
   case '\'': return (tok_t){TK_QUOTE, o};
   case '`': return (tok_t){TK_QUASIQUOTE, o};
   case ',': if (tk->inp[tk->off] == '@' && (tk->off++, 1))
@@ -710,7 +690,7 @@ prs_t prs_create(tk_t *tk, ast_pool_t *pool, intern_t *intern) {
 ast_id prs_parse_or_eof(prs_t *prs, err_t *err, err_t eoferr, tok_type_t end) {
   assert(*err == OK);
   if (!tk_cont(prs->tk)) { *err = eoferr; return AST_NULL; }
-  tok_t next_tok = tk_next(prs->tk, err);
+  tok_t next_tok = tk_next_lisp(prs->tk, err);
   if (next_tok.type == end) { *err = EMPTY; return AST_NULL; }
   if (*err != OK) return AST_NULL;
   ast_id value = prs_parse(prs, err, next_tok);
@@ -1469,7 +1449,7 @@ void rep() {
 
   fprintf(comp, "#include <stdio.h>\nint main() {");
   while (tk_cont(prs.tk)) {
-    tok_t tok = tk_next(prs.tk, &err);
+    tok_t tok = tk_next_lisp(prs.tk, &err);
     if (err != OK) {
       fprintf(stderr, "parse error: ");
       rerror(&tk, tk.off, err);
@@ -1566,7 +1546,7 @@ int tran(int argc, char *argv[]) {
 
   err_t err = OK;
   while (tk_cont(prs.tk)) {
-    tok_t tok = tk_next(prs.tk, &err);
+    tok_t tok = tk_next_lisp(prs.tk, &err);
     if (err != OK) {
       fprintf(stderr, "parse error: ");
       rerror(&tk, tk.off, err);
