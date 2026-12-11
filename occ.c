@@ -164,11 +164,11 @@ typedef struct OCCState {
 
 bool issym(signed char c) { return isalnum(c) || c == '_' || c == '$' || c < 0; }
 
-bool skips(OCCState *s, char *pat) {  
+bool skips(OCCState *s, char *pat) {
   char *ptr = s->inp;
-  while (*pat && *ptr++ == *pat++)
+  while (*pat && *ptr == *pat && (++ptr, ++pat))
     ;
-  return *pat ? (s->inp = ptr, 1) : 0;
+  return *pat ? 0 : (s->inp = ptr, 1);
 }
 
 bool occ_tokeq(OCCState *s, const char *cstr) {
@@ -178,6 +178,18 @@ bool occ_tokeq(OCCState *s, const char *cstr) {
   while (from != to && *from++ == *cstr++)
     ;
   return from == to;
+}
+
+OCCState occ_new(char *inp) {
+  OCCState s;
+  s.tok = OCC_TOK_EMPTY;
+  s.tok_start = inp;
+  s.tok_end = inp;
+  s.err = OK;
+  s.inp = inp;
+  s.bof = true;
+  s.bol = true;
+  return s;
 }
 
 #define OCC_NOSP -1 // dont skip spaces or linefeeds
@@ -243,11 +255,12 @@ int occ_next1(OCCState *s) {
         else { s->err = expected_quote_err; return -1; }
       case '"':
         s->inp++;
-        break;
+        goto break_while;
       default:
         s->inp++;
       }
     }
+break_while:
     s->tok_end = s->inp;
 
     // char const must be len of 1
@@ -335,51 +348,9 @@ int occ_next1(OCCState *s) {
 
   // macro
   if (skips(s, "#")) {
-    assert(0 && "macros are unimplemented");
+    assert(0 && "todo: macros are unimplemented");
 
-    if (!s->bol) { s->tok = OCC_TOK_HASH; return OK; }
-    if (!occ_cont(s, OCC_NOLF)) { s->err = OCC_ERR_INVALID_PP; return -1; };
-    if (occ_next(s) == -1) return -1;
-
-    if (occ_tokeq(s, "define")) {
-      if (!occ_cont(s, OCC_NOLF)) { s->err = OCC_ERR_EXPECTED_MACRONAME; return -1; }
-      if (occ_next(s) == -1) return -1;
-
-      // when parsing macro parameters
-      // skip comments but not spaces because
-      // #define MYMACRO/*comments are allowed here*/()
-      s->tok = OCC_TOK_EMPTY;
-      if (occ_cont(s, OCC_NOSP)) if (occ_next(s) == -1) return -1;
-
-      if (s->tok == OCC_TOK_LPAREN) {        
-        while (1) {
-          if (!occ_cont(s, OCC_NOLF)) { s->err = OCC_ERR_EXPECTED_RPAREN; return -1; }
-          if (occ_next(s) == -1) return -1;
-          if (s->tok == OCC_TOK_RPAREN) { s->tok = OCC_TOK_EMPTY; break; }
-
-          // #define MYMACRO(...)
-          if (s->tok == OCC_TOK_DOTS) {
-            if (!occ_cont(s, OCC_NOLF)) { s->err = OCC_ERR_EXPECTED_RPAREN; return -1; }
-            if (occ_next(s) == -1) return -1;
-            if (s->tok != OCC_TOK_RPAREN) { s->err = OCC_ERR_EXPECTED_RPAREN; return -1; }
-            s->tok = OCC_TOK_EMPTY; break;
-          }
-
-          // #define MYMACRO(x)
-          if (s->tok == OCC_TOK_IDENT) {
-            
-          }
-
-          s->err = OCC_ERR_INVALID_TOKEN_IN_MACRO_PARAM;
-          return -1;
-        }
-      }
-
-      if (s->tok == OCC_TOK_EMPTY)
-        if (occ_cont(s, OCC_NOLF)) if (occ_next(s) == -1) return -1;
-
-      // maybe empty
-    }
+    // if (occ_tokeq(s, "define")) {};
     // if (occ_tokeq(s, "undef")) {};
     // if (occ_tokeq(s, "include")) {};
     // if (occ_tokeq(s, "include_next")) {};
