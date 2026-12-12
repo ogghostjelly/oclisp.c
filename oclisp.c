@@ -1,10 +1,30 @@
-#if 0
+#if 0 // 2>NUL & GOTO :begin
+echo "\" >$null <# " >/dev/null
+
 set -e
 cd "$(dirname "$0")"
 mkdir -p ./build
-tcc -b -xc "$0" -ltcc -o ./build/oclisp
+zig cc -g -xc "$0" -o ./build/oclisp
 ./build/oclisp $@
 exit
+
+#>
+Push-Location
+Set-Location -Path $PSScriptRoot
+New-Item ./build -ItemType Directory -Force >$null
+zig cc -g -xc $PSCommandPath -o ./build/oclisp.exe
+./build/oclisp.exe $args
+Pop-Location
+<#
+
+:begin
+@ECHO OFF
+CD /d %~dp0
+MKDIR build 2>NUL
+zig cc -g -xc %0 -o ./build/oclisp.exe
+.\build\oclisp.exe %*
+EXIT /b
+
 #endif
 
 #include <stdbool.h>
@@ -15,7 +35,6 @@ exit
 #include <string.h>
 #include <assert.h>
 #include <stdarg.h>
-#include <libtcc.h>
 
 typedef enum Error {
   OK,
@@ -33,20 +52,6 @@ typedef enum Error {
   ERR_TYPE_MISMATCH,
   ERR_UNIMPL_QUOTE,
 } err_t;
-
-/////////////////////////////////////////////
-// Platform-Specific
-// 
-
-#if defined(__unix__)
-
-#include <unistd.h>
-
-#elif defined(_WIN32)
-
-#include <io.h>
-
-#endif
 
 /////////////////////////////////////////////
 // Tokenizer
@@ -84,12 +89,12 @@ typedef struct Tokenizer {
   // input buffer
   const char *inp;
   // current offset position into input buffer
-  size_t off;
+  uint32_t off;
 } tk_t;
 
 tk_t tk_create(const char *inp);
 bool tk_cont(tk_t *tk);
-tok_t tk_next_lisp(tk_t *tk, err_t *err);
+tok_t tk_next(tk_t *tk, err_t *err);
 
 // create a tokenizer
 tk_t tk_create(const char *inp) {
@@ -97,7 +102,7 @@ tk_t tk_create(const char *inp) {
 }
 
 // skips whitespace and returns false if EOF has been reached.
-// call before tk_next_* functions
+// call before tk_next
 bool tk_cont(tk_t *tk) {
   while (tk->inp[tk->off] == ';' || isspace(tk->inp[tk->off])) {
     if (tk->inp[tk->off] == ';') while (tk->inp[tk->off] != '\0' && tk->inp[tk->off] != '\n') tk->off++;
@@ -114,8 +119,8 @@ tok_t str_tok(tok_type_t type, uint32_t off, uint32_t len) {
   return (tok_t){type, off, len};
 }
 
-// Parse the next token as lisp. Call tk_cont first and do not call this if tk_cont is false.
-tok_t tk_next_lisp(tk_t *tk, err_t *err) {
+// Parse the next token. Call tk_cont first and do not call this if tk_cont is false.
+tok_t tk_next(tk_t *tk, err_t *err) {
   assert(tk_cont(tk) && "you forgot to call tk_cont before tk_next");
 
   size_t o = tk->off++;
@@ -690,7 +695,7 @@ prs_t prs_create(tk_t *tk, ast_pool_t *pool, intern_t *intern) {
 ast_id prs_parse_or_eof(prs_t *prs, err_t *err, err_t eoferr, tok_type_t end) {
   assert(*err == OK);
   if (!tk_cont(prs->tk)) { *err = eoferr; return AST_NULL; }
-  tok_t next_tok = tk_next_lisp(prs->tk, err);
+  tok_t next_tok = tk_next(prs->tk, err);
   if (next_tok.type == end) { *err = EMPTY; return AST_NULL; }
   if (*err != OK) return AST_NULL;
   ast_id value = prs_parse(prs, err, next_tok);
@@ -1104,6 +1109,7 @@ void cg_emit_comptime(cg_t *cg, ast_lsiter_t iter, err_t *err) {
   cg->runtime = false;
   if (fmt.tag == AST_SYMBOL && fmt.data.extra == INTERN_UNDERSCORE) {
     cg_emit_id(cg, value, err);
+    cgprint(cg, ";");
   } else {
     cgprint(cg, "printf(");
     cg_emit(cg, fmt, err);
@@ -1306,7 +1312,7 @@ void rerror(tk_t *tk, size_t off, err_t err) {
     if (tk->inp[i] == '\n') (line++, col = 0);
     else col++;
   }
-  fprintf(stderr, " at %lu:%lu", line, col);
+  fprintf(stderr, " at %zu:%zu", line, col);
   fprintf(stderr, "\n");
   
   // print the line of the error
@@ -1324,76 +1330,31 @@ void rerror(tk_t *tk, size_t off, err_t err) {
   fprintf(stderr, "\n");
 }
 
-TCCState *tcc_frun_begin(int *orig, FILE *out);
-int tcc_frun_end(TCCState *s, int orig, int status);
-void tcc_frun_onerror(void *opaque, const char *msg) { fprintf(stderr, "%s: %s\n", (char *)opaque, msg); }
-
-// Run a C file.
-int tcc_frun(char *filename, FILE *out) {
-  int orig = -1;
-  TCCState *s = tcc_frun_begin(&orig, out);
-
-  tcc_set_output_type(s, TCC_OUTPUT_EXE);
-  tcc_set_error_func(s, filename, tcc_frun_onerror);
-  
-  if (tcc_add_file(s, filename) == -1) {
-    return tcc_frun_end(s, orig, -1);
-  }
-
-  int e = tcc_run(s, 1, &filename);
-
-  return tcc_frun_end(s, orig, e);
+/// Use `zig cc` to compile `infp` to `outfp`.
+int zig_cc(char *infp, char *outfp) {
+  size_t len = 1 + snprintf(NULL, 0, "zig cc -g \"%s\" -o %s", infp, outfp);
+  char buf[len];
+  snprintf(buf, len, "zig cc -g \"%s\" -o %s", infp, outfp);
+  return system(buf);
 }
 
-// Setup state for tcc_frun
-TCCState *tcc_frun_begin(int *orig, FILE *out) {
-  // flush
-  if (fflush(stdout) == EOF) {
-    perror("fflush");
-    return NULL;
-  }
-  if (fflush(out) == EOF) {
-    perror("fflush");
-    return NULL;
-  }
+/// Use `zig cc` to compile and run `infp` with stdout set to `out`. `outfp` is the executable.
+/// On Windows, `.exe` is appended to `outfp` and `/` is converted to `\`.
+int zig_ccrun(char *infp, char *outfp2, FILE *out) {
+#if defined(__unix__)
+  char *outfp = outfp2;
+#else
+  size_t len = snprintf(NULL, 0, "%s.exe", outfp2) + 1;
+  char outfp[len];
+  snprintf(outfp, len, "%s.exe", outfp2);
+  for (char *p = outfp; *p; p++) if (*p == '/') *p = '\\';
+#endif
 
-  // save & redirect
-  *orig = dup(STDOUT_FILENO);
-  if (*orig == -1) {
-    perror("dup");
-    return NULL;
-  }
-  if (dup2(fileno(out), STDOUT_FILENO) == -1) {
-    perror("dup2");
-    return NULL;
-  }
-
-  // run
-  TCCState *s = tcc_new();
-  if (!s) {
-    fprintf(stderr, "could not create tcc state\n");
-    return NULL;
-  }
-
-  return s;
-}
-
-// Tear down state for tcc_frun
-int tcc_frun_end(TCCState *s, int orig, int status) {
-  tcc_delete(s);
-
-  // flush
-  if (fflush(stdout) == EOF) {
-    perror("fflush");
-    return -1;
-  }
-  // restore
-  if (dup2(orig, STDOUT_FILENO) == -1) {
-    perror("dup2");
-    return -1;
-  }
-
-  return status;
+  int err = zig_cc(infp, outfp);
+  if (err != 0) return err;
+  FILE *file = popen(outfp, "r");
+  char c; while ((c = fgetc(file)) != EOF) putc(c, out);
+  return pclose(file);
 }
 
 ///////////////////////////////////////
@@ -1440,6 +1401,7 @@ void rep() {
   err_t err = OK;
 
   char *compfp = "./build/comptime.c";
+  char *comp_binfp = "./build/comptime";
   FILE *comp = fopen(compfp, "w");
   if (comp == NULL) {
     perror("fopen");
@@ -1449,7 +1411,7 @@ void rep() {
 
   fprintf(comp, "#include <stdio.h>\nint main() {");
   while (tk_cont(prs.tk)) {
-    tok_t tok = tk_next_lisp(prs.tk, &err);
+    tok_t tok = tk_next(prs.tk, &err);
     if (err != OK) {
       fprintf(stderr, "parse error: ");
       rerror(&tk, tk.off, err);
@@ -1478,6 +1440,7 @@ void rep() {
   fdp_close(&fdp, compfd); // close and flush
 
   char *runfp = "./build/runtime.c";
+  char *run_binfp = "./build/runtime";
   FILE *run = fopen(runfp, "w");
   if (run == NULL) {
     perror("fopen");
@@ -1486,13 +1449,13 @@ void rep() {
   int runfd = fdp_open(&fdp, run);
 
   fprintf(run, "#include <stdio.h>\nint main() {");
-  if (tcc_frun(compfp, run) != 0) {
+  if (zig_ccrun(compfp, comp_binfp, run) != 0) {
     fprintf(stderr, "failed to run %s\n", compfp);
   }
   fprintf(run, "}");
   fdp_close(&fdp, runfd); // close and flush
 
-  if (tcc_frun(runfp, stdout) != 0) {
+  if (zig_ccrun(runfp, run_binfp, stdout) != 0) {
     fprintf(stderr, "failed to run %s\n", runfp);
   }
 
@@ -1522,18 +1485,14 @@ int tran(int argc, char *argv[]) {
     return -1;
   }
 
-  fseek(in, 0, SEEK_END);
-  long buflen = ftell(in);
-  fseek(in, 0, SEEK_SET);
-
-  char *buf = malloc(buflen + 1);
-
-  int bytes_read = 1;
-  char *end = buf;
-  while (bytes_read) {
-    end += bytes_read = fread(buf, 1, buflen, in);
+  size_t buflen = 128;
+  size_t off = 0;
+  char *buf = malloc(buflen);
+  while (!feof(in)) {
+    size_t cap = buflen - off;
+    if (cap < 1) buf = realloc(buf, buflen *= 2);
+    off += fread(&buf[off], 1, cap, in);
   }
-
   buf[buflen] = '\0';
   
   fclose(in);
@@ -1546,7 +1505,7 @@ int tran(int argc, char *argv[]) {
 
   err_t err = OK;
   while (tk_cont(prs.tk)) {
-    tok_t tok = tk_next_lisp(prs.tk, &err);
+    tok_t tok = tk_next(prs.tk, &err);
     if (err != OK) {
       fprintf(stderr, "parse error: ");
       rerror(&tk, tk.off, err);
