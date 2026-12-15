@@ -34,6 +34,8 @@ btw.
 `$ fmt expr` is shorthand for `(comptime fmt expr)`.
 `@ expr` is shorthand for `(runtime expr)`.
 
+[accompanying blog post](https://ogghostjelly.github.io/slog/oclisp.html)
+
 # Examples
 
 comptime expressions.
